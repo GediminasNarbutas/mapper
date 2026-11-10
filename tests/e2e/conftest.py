@@ -33,9 +33,14 @@ def free_port() -> int:
 
 
 @contextmanager
-def run_server(tmp_path: Path, prepare: Callable[[Path], None] | None = None) -> Iterator[str]:
+def run_server(
+    tmp_path: Path,
+    prepare: Callable[[Path], None] | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> Iterator[str]:
     """Start the app on a free port with an empty temp DATA_DIR and yield its base URL.
-    `prepare(data_dir)` runs first, so a test can put rows/files in place before startup."""
+    `extra_env` adds environment variables. `prepare(data_dir)` runs first, so a test can put
+    rows/files in place before startup."""
     port = free_port()
     if prepare is not None:
         (tmp_path / "data").mkdir(parents=True, exist_ok=True)
@@ -46,6 +51,7 @@ def run_server(tmp_path: Path, prepare: Callable[[Path], None] | None = None) ->
         "APP_PASSWORD": PASSWORD,
         "DATA_DIR": str(tmp_path / "data"),
         "SCHEDULER_ENABLED": "false",  # no cron thread in browser tests
+        **(extra_env or {}),
     }
     # cwd=tmp_path so a developer's real .env in the repo is never picked up.
     proc = subprocess.Popen(  # noqa: S603 - fixed argument list

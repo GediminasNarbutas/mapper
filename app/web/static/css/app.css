@@ -369,3 +369,38 @@ body {
 .leaflet-popup-content {
   margin: 4px;
 }
+
+/* Shown while a blocked site waits for a human to solve its CAPTCHA. */
+#captcha-banner {
+  padding: 6px 10px;
+  background: #fef3c7;
+  border-bottom: 1px solid #f59e0b;
+  color: #78350f;
+}
+
+#captcha-banner[hidden] {
+  display: none;
+}
+
+/* captcha.html */
+#solve-page {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 10px;
+}
+
+#solve-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+#solve-screen {
+  width: 1280px;
+  max-width: 100%;
+  height: 900px;
+  background: #111827;
+  overflow: hidden;
+}

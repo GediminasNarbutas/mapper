@@ -33,8 +33,7 @@
     );
     if (row.error) item.appendChild(el("div", "run-error", row.error));
     if (row.blocked) {
-      // The solve page itself arrives with the CAPTCHA milestone; until then this may 404.
-      const a = el("a", "run-captcha", "Solve CAPTCHA (page not available yet)");
+      const a = el("a", "run-captcha", "Solve CAPTCHA");
       a.href = "/captcha/" + encodeURIComponent(row.source);
       a.target = "_blank";
       a.rel = "noopener noreferrer";
@@ -61,20 +60,46 @@
 
   // Returns the latest run (with its `running` flag) or null when there is none.
   async function fetchLatest() {
-    if (!polling) {
-      // /api/runs/latest answers 404 when no run exists, which the browser logs as an error.
-      // Asking the list first keeps the console clean on a fresh install.
-      const list = await fetch("/api/runs?limit=1", { credentials: "same-origin" });
-      if (!list.ok) throw new Error("Request failed (" + list.status + ")");
-      if ((await list.json()).length === 0) return null;
-    }
+    // Asking the list first (on every call, since a run started a moment ago may not have its
+    // row yet) keeps the console clean: 404s are logged as errors by the browser.
+    const list = await fetch("/api/runs?limit=1", { credentials: "same-origin" });
+    if (!list.ok) throw new Error("Request failed (" + list.status + ")");
+    if ((await list.json()).length === 0) return null;
     const response = await fetch("/api/runs/latest", { credentials: "same-origin" });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error("Request failed (" + response.status + ")");
     return response.json();
   }
 
+  // Banner on top of the page while a blocked site waits for a human. Site and host come from
+  // our own source list / scraped URLs, so they go through textContent like everything else.
+  async function refreshBanner() {
+    const banner = document.getElementById("captcha-banner");
+    try {
+      const response = await fetch("/api/captcha", { credentials: "same-origin" });
+      if (!response.ok) return;
+      const pending = await response.json();
+      banner.replaceChildren();
+      banner.hidden = pending.length === 0;
+      for (const solve of pending) {
+        const a = el("a", "", "Solve CAPTCHA");
+        a.href = "/captcha/" + encodeURIComponent(solve.site);
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        banner.append(
+          el("strong", "", solve.site),
+          " is blocked (" + solve.host + ") and waits for you: ",
+          a,
+          " · " + Math.ceil(solve.seconds_left / 60) + " min left "
+        );
+      }
+    } catch (e) {
+      // The banner is a convenience; the run panel still shows the blocked source.
+    }
+  }
+
   async function refresh() {
+    refreshBanner();
     try {
       const run = await fetchLatest();
       render(run);
@@ -91,9 +116,13 @@
     polling = true;
     button.disabled = true;
     try {
+      // Right after "Scrape now" the worker may not have created its run row yet, so a missing
+      // run is retried a few times instead of ending the polling (and with it the banner).
+      let missing = 0;
       for (;;) {
         const run = await refresh();
-        if (!run || !run.running) break;
+        if (!run && ++missing > 5) break;
+        if (run && !run.running) break;
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       }
     } finally {
