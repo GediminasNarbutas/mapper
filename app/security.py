@@ -117,9 +117,27 @@ def host_allowed(host_header: str | None, settings: Settings) -> bool:
     return name is not None and name.lower() in settings.allowed_hosts
 
 
+# Spelled out instead of ip.is_private: that property follows the IANA special-purpose registry,
+# which changes between Python versions and includes ranges that are not a home LAN (benchmarking
+# 198.18.0.0/15, documentation nets, 192.0.0.0/29, ...).
+LAN_NETWORKS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+
+
 def is_lan_address(host: str | None) -> bool:
-    """True for loopback, RFC1918 private and link-local addresses. Anything else (or a
-    non-IP host string) is rejected."""
+    """True for loopback, RFC1918 / unique-local and link-local addresses (LAN_NETWORKS). Anything
+    else (or a non-IP host string) is rejected."""
     if not host:
         return False
     try:
@@ -129,7 +147,7 @@ def is_lan_address(host: str | None) -> bool:
     # An IPv4-mapped IPv6 address (::ffff:1.2.3.4) must be judged by its IPv4 part.
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return ip.is_loopback or ip.is_private or ip.is_link_local
+    return any(ip in network for network in LAN_NETWORKS if network.version == ip.version)
 
 
 def credentials_ok(authorization: str | None, settings: Settings) -> bool:

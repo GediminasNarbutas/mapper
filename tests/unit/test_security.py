@@ -53,6 +53,19 @@ def test_unknown_path_requires_auth(client: TestClient) -> None:
         ("192.168.1.50", True),
         ("169.254.1.1", True),
         ("::ffff:192.168.1.5", True),
+        ("10.255.255.255", True),
+        ("172.16.0.1", True),
+        ("172.31.255.255", True),
+        ("127.5.5.5", True),
+        ("fd12:3456::1", True),
+        ("fe80::1", True),
+        ("172.15.0.1", False),
+        ("172.32.0.1", False),
+        ("100.64.0.1", False),  # carrier-grade NAT is not our LAN
+        ("198.18.0.1", False),  # benchmarking range: ip.is_private says True, we say no
+        ("192.0.2.1", False),  # documentation range, same
+        ("::", False),
+        ("fec0::1", False),  # deprecated site-local
         ("8.8.8.8", False),
         ("2001:4860:4860::8888", False),
         ("::ffff:8.8.8.8", False),

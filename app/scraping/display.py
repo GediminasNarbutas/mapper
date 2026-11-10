@@ -91,6 +91,7 @@ def virtual_display(enabled: bool, vnc_port: int) -> Iterator[VirtualDisplay | N
     # Xvfb will not create its socket directory without root, so make it ourselves (sticky,
     # world-writable like the usual /tmp/.X11-unix).
     X11_DIR.mkdir(mode=0o1777, exist_ok=True)
+    X11_DIR.chmod(0o1777)  # mkdir's mode is cut by the process umask (077 in production)
     started: list[subprocess.Popen[bytes]] = []
     password = make_vnc_password()
     # Private directory (mkdtemp is 0700) holding a 0600 password file. Passing the password with

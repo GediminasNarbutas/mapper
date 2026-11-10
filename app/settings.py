@@ -10,6 +10,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 MIN_PASSWORD_LENGTH = 12
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+# Secrets that may come from a file (NAME_FILE) instead of the environment, see read_secret.
+SECRET_NAMES = ("APP_PASSWORD", "DISCORD_WEBHOOK_URL")
 
 
 class SettingsError(RuntimeError):
@@ -30,6 +33,21 @@ def load_dotenv(path: Path, environ: dict[str, str] | None = None) -> None:
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         env.setdefault(key.strip(), value)
+
+
+def read_secret(environ: dict[str, str], name: str) -> str:
+    """Value of secret `name`: the file named by `NAME_FILE` if set (Docker-secrets style), else
+    the plain `NAME` variable. A file is preferred because environment variables stay readable
+    in /proc/<pid>/environ for the whole life of the process (and of every same-uid process,
+    including the browser), whereas a file is read once and not visible there. Surrounding
+    whitespace (the trailing newline editors add) is stripped. Errors never echo the content."""
+    path = environ.get(f"{name}_FILE", "").strip()
+    if not path:
+        return environ.get(name, "")
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SettingsError(f"{name}_FILE ({path}) cannot be read: {type(exc).__name__}") from exc
 
 
 def allowed_hosts_from(explicit: str, lan_bind_ip: str, public_base_url: str) -> tuple[str, ...]:
@@ -60,6 +78,7 @@ class Settings:
     # Enabled source names; empty means "every implemented source".
     sources: tuple[str, ...] = ()
     scheduler_enabled: bool = True
+    log_level: str = "INFO"
     # Politeness caps per source and run. A first run on a big site converges over a few days
     # instead of hammering it: detail pages are only fetched for listings without exact coords.
     scrape_max_pages: int = 20
@@ -117,6 +136,9 @@ class Settings:
             self.home_dir,
         ):
             d.mkdir(parents=True, exist_ok=True)
+        # Browser profiles hold cookies. chmod (not just mkdir's mode) so a directory created by
+        # an older version, or by a looser umask, is tightened at every start.
+        self.browser_dir.chmod(0o700)
 
 
 def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = None) -> Settings:
@@ -124,12 +146,20 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
 
     Pass `environ` explicitly (tests do) to skip both `.env` and os.environ.
     """
+    from_process_env = environ is None
     if environ is None:
         load_dotenv(dotenv or Path(".env"))
         environ = dict(os.environ)
 
     user = environ.get("APP_USER", "").strip()
-    password = environ.get("APP_PASSWORD", "")
+    password = read_secret(environ, "APP_PASSWORD")
+    webhook_url = read_secret(environ, "DISCORD_WEBHOOK_URL")
+    if from_process_env:
+        # Keep the secrets out of anything that inherits os.environ later. NOTE: this does NOT
+        # change /proc/<this pid>/environ, which always shows the environment the process was
+        # started with; only the *_FILE variant keeps secrets out of there.
+        for name in SECRET_NAMES:
+            os.environ.pop(name, None)
     if not user:
         raise SettingsError("APP_USER is not set")
     if len(password) < MIN_PASSWORD_LENGTH:
@@ -166,17 +196,22 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         environ.get("ALLOWED_HOSTS", ""), environ.get("LAN_BIND_IP", ""), public_base_url
     )
 
+    log_level = environ.get("LOG_LEVEL", "").strip().upper() or "INFO"
+    if log_level not in LOG_LEVELS:
+        raise SettingsError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}")
+
     source_names = tuple(n.strip() for n in environ.get("SOURCES", "").split(",") if n.strip())
     return Settings(
         app_user=user,
         app_password=password,
         data_dir=Path(environ.get("DATA_DIR", "./data")),
-        discord_webhook_url=environ.get("DISCORD_WEBHOOK_URL", ""),
+        discord_webhook_url=webhook_url,
         scrape_cron=environ.get("SCRAPE_CRON", "0 4 * * *"),
         tz=environ.get("TZ", "Europe/Vilnius"),
         sources=source_names,
         scheduler_enabled=environ.get("SCHEDULER_ENABLED", "true").strip().lower()
         not in ("0", "false", "no", "off"),
+        log_level=log_level,
         scrape_max_pages=int_setting("SCRAPE_MAX_PAGES", 20),
         scrape_max_details=int_setting("SCRAPE_MAX_DETAILS", 100),
         captcha_timeout_min=captcha_timeout,

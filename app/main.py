@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,6 +16,7 @@ from app.api import area, captcha, health, listings, runs
 from app.core.geo import ring_to_geojson, validate_polygon
 from app.db import repo
 from app.db.connection import connect, migrate
+from app.logging_setup import configure_logging
 from app.scheduler import create_scheduler
 from app.security import install_security
 from app.settings import Settings, load_settings
@@ -36,7 +38,13 @@ def seed_default_area(conn: sqlite3.Connection) -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     # Loading settings here (not at import time) means a missing/short password fails startup
     # with a clear error, and tests can pass their own Settings.
-    settings = settings or load_settings()
+    if settings is None:
+        # Production path (uvicorn). Tests pass their own Settings and keep pytest's log capture
+        # and the default umask.
+        settings = load_settings()
+        # Everything the app creates in data/ (db, browser cookies, logs) is private to its uid.
+        os.umask(0o077)
+        configure_logging(settings)
     # httpx logs every request URL at INFO, and the Discord webhook URL is a secret: whatever the
     # root logger is set to, these two stay quiet.
     for noisy in ("httpx", "httpcore"):
