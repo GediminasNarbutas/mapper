@@ -5,6 +5,7 @@ import logging
 
 from app.scraping.base import Source
 from app.scraping.sources import (
+    aruodas,
     capital,
     domoplius,
     kampas,
@@ -12,6 +13,7 @@ from app.scraping.sources import (
     ntpulsas,
     pajuriobustai,
     rinka,
+    skelbiu,
 )
 from app.settings import Settings
 
@@ -25,6 +27,8 @@ ALL_SOURCES: dict[str, Source] = {
     kampas.SOURCE.name: kampas.SOURCE,
     ntpulsas.SOURCE.name: ntpulsas.SOURCE,
     rinka.SOURCE.name: rinka.SOURCE,
+    skelbiu.SOURCE.name: skelbiu.SOURCE,
+    aruodas.SOURCE.name: aruodas.SOURCE,
 }
 
 
