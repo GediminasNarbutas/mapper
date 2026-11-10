@@ -102,8 +102,9 @@ These need you. Claude verifies each one at the start of M1 and stops if any is 
 ## M5 — Notifications + CAPTCHA manual-solve flow
 - [ ] `core/notify.py`: Discord webhook POST (httpx), batching (digest if >5 new listings), triggers: new-in-polygon, price drop, captcha-needed, run failure; no-op with a log line if the URL is unset
 - [ ] Container: Xvfb + x11vnc + websockify/noVNC, started on demand, bound to container localhost
-- [ ] `api/captcha.py`: `GET /captcha/{site}` page embedding noVNC; WebSocket proxy `/captcha/ws` (auth required); `POST /captcha/{site}/done` → runner resumes; timeout → skip
+- [ ] `api/captcha.py`: `GET /captcha/{site}` page embedding noVNC; WebSocket proxy `/captcha/ws` — **must check Basic auth + LAN IP + Origin itself**: the M1 `@app.middleware("http")` does NOT run for WebSocket scope; `POST /captcha/{site}/done` → runner resumes; timeout → skip
 - [ ] Runner integration: block → pause site, notify with link, continue other sites, resume on done
+- [ ] From M1 security review: `Host` header allow-list (`ALLOWED_HOSTS` setting: LAN_BIND_IP, localhost, optional names) against DNS rebinding; per-IP failed-auth backoff; compose `read_only: true` + `tmpfs` for /tmp and Chromium paths
 - [ ] Tests: notifier payloads (mock httpx), batching, captcha state machine
 - **Acceptance:** simulated block (test source returning a challenge page) → Discord message received → noVNC page reachable only with auth → "Done" resumes
 - **Review:** `ecc:security-reviewer` (WebSocket proxy, auth on WS upgrade)
@@ -139,6 +140,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 ## M10 — Hardening, docs, release candidate
 - [ ] Full `ecc:security-reviewer` pass + `uvx pip-audit`; fix all HIGH
 - [ ] Docker: verify non-root, only the data volume writable, image size sane, healthcheck passes
+- [ ] From M1 security review: explicit LAN network list instead of `ip.is_private`; `data/browser` dir mode 0700 + process umask 077; pin base images by digest
 - [ ] `docs/DEPLOYMENT.md`: Windows dev (uv + Docker Desktop), plus **manual Unraid deployment, step by step for the user to run**: install Compose Manager, clone/copy the repo to the server, create `.env` with the LAN IP, map `/mnt/user/appdata/mapper` → `/app/data`, `docker compose up -d --build`, verify `/health`, update procedure (`git pull` + rebuild), backup/restore of `data/`, troubleshooting (ports, permissions PUID/PGID 99/100, shm)
 - [ ] `docs/TESTING.md`: unit/fixture tests, live smoke tests, manual UI checklist, CAPTCHA flow test
 - [ ] `README.md`: overview, screenshots, quickstart, architecture sketch

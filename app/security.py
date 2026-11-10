@@ -13,6 +13,7 @@ mounted static files and any route added later: nothing can forget to opt in.
 import base64
 import binascii
 import ipaddress
+import logging
 import secrets
 from urllib.parse import urlsplit
 
@@ -33,6 +34,8 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "SAMEORIGIN",
 }
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+logger = logging.getLogger(__name__)
 
 
 def is_lan_address(host: str | None) -> bool:
@@ -97,7 +100,13 @@ def install_security(app: FastAPI, settings: Settings) -> None:
         elif request.method in MUTATING_METHODS and not is_same_origin(request):
             response = JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
         else:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception:
+                # Without this, Starlette's outer error handler builds the 500 and it would
+                # leave without the security headers below. Log, never echo, the error.
+                logger.exception("event=unhandled_error path=%s", request.url.path)
+                response = JSONResponse({"detail": "Internal Server Error"}, status_code=500)
         for name, value in SECURITY_HEADERS.items():
             response.headers[name] = value
         return response

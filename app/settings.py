@@ -80,6 +80,9 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         raise SettingsError("APP_USER is not set")
     if len(password) < MIN_PASSWORD_LENGTH:
         raise SettingsError(f"APP_PASSWORD must be at least {MIN_PASSWORD_LENGTH} characters")
+    # Guard against copying .env.example and forgetting to set a real password.
+    if password.lower().startswith("change-me"):
+        raise SettingsError("APP_PASSWORD is still a placeholder; set a real password in .env")
 
     try:
         captcha_timeout = int(environ.get("CAPTCHA_TIMEOUT_MIN", "15"))

@@ -9,10 +9,10 @@
 data
 tests
 docs
-__pycache__
-*.pyc
-.pytest_cache
-.ruff_cache
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
 playwright-report
 test-results
 *.db

@@ -106,3 +106,22 @@ def test_same_origin_post_passes_the_check(client: TestClient, auth: tuple[str, 
 
 def test_get_needs_no_origin(client: TestClient, auth: tuple[str, str]) -> None:
     assert client.get("/", auth=auth).status_code == 200
+
+
+def test_unhandled_error_still_has_security_headers(settings, auth) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    app = create_app(settings)
+
+    @app.get("/boom")
+    def boom() -> None:
+        raise RuntimeError("secret detail must not leak")
+
+    with TestClient(app, client=("127.0.0.1", 50000), raise_server_exceptions=False) as c:
+        r = c.get("/boom", auth=auth)
+    assert r.status_code == 500
+    assert "secret detail" not in r.text
+    assert r.headers["Content-Security-Policy"]
+    assert r.headers["X-Frame-Options"] == "SAMEORIGIN"

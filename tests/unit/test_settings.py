@@ -12,6 +12,11 @@ def test_short_password_raises() -> None:
         load_settings({"APP_USER": "u", "APP_PASSWORD": "x" * 11})
 
 
+def test_placeholder_password_raises() -> None:
+    with pytest.raises(SettingsError):
+        load_settings({"APP_USER": "u", "APP_PASSWORD": "change-me-to-a-long-random-password"})
+
+
 def test_missing_password_raises() -> None:
     with pytest.raises(SettingsError):
         load_settings({"APP_USER": "u"})
