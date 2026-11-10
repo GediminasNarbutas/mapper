@@ -131,9 +131,9 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - **Review:** `ecc:code-reviewer`
 
 ## M9 — Cross-site dedupe
-- [ ] `core/dedupe.py` (rules in `.claude/rules/scraping.md`), run after each scrape; `group_id` assignment
-- [ ] Map: one marker per group, popup lists all source links with their prices
-- [ ] Tests: synthetic duplicate/non-duplicate pairs
+- [x] `core/dedupe.py` (rules in `.claude/rules/scraping.md`), run after each scrape; `group_id` assignment
+- [x] Map: one marker per group, popup lists all source links with their prices
+- [x] Tests: synthetic duplicate/non-duplicate pairs
 - **Acceptance:** same property on 2 sites → 1 marker, 2 links
 - **Review:** `ecc:python-reviewer`
 
