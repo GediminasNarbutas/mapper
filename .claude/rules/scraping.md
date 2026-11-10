@@ -42,6 +42,10 @@
 
 ## Adding a source (must follow `docs/adding-a-source.md`)
 1. Save 2–3 fixture pages (search results + detail) to `tests/sources/fixtures/<site>/`.
+   **Redact third-party personal data before the first commit**: seller/agent names, phone numbers
+   and emails become placeholders (`+37000000000`, `redacted@example.com`, `Redacted Agency`).
+   Grep the fixtures for `@`, `+370`/`86…` phone patterns and contact objects. Never commit
+   unredacted contact data, even temporarily, since git history keeps it.
 2. Implement `app/scraping/sources/<site>.py` (implements `Source`).
 3. Fixture tests first (TDD), then a single live smoke test.
 4. Register in the sources list in settings. Each source has an enable/disable toggle.
