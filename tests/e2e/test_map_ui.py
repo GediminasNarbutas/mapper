@@ -4,103 +4,10 @@ Why a real server and a real browser: the CSP, the same-origin check on PUT and 
 vertex dragging only exist in the browser, and unit tests cannot see them.
 """
 
-import base64
-import os
-import socket
-import subprocess
-import sys
-import time
-import urllib.request
-from collections.abc import Iterator
-from pathlib import Path
-
 import pytest
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Page, expect
 
 pytestmark = pytest.mark.e2e
-
-REPO = Path(__file__).parents[2]
-USER = "e2e-user"
-PASSWORD = "e2e-password-123"  # noqa: S105 - throwaway test credential
-# 1x1 transparent PNG, served instead of real OSM tiles so the test needs no internet.
-BLANK_TILE = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
-)
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-@pytest.fixture
-def server(tmp_path: Path) -> Iterator[str]:
-    port = free_port()
-    env = {
-        **os.environ,
-        "APP_USER": USER,
-        "APP_PASSWORD": PASSWORD,
-        "DATA_DIR": str(tmp_path / "data"),
-        "SCHEDULER_ENABLED": "false",  # no cron thread in browser tests
-    }
-    # cwd=tmp_path so a developer's real .env in the repo is never picked up.
-    proc = subprocess.Popen(  # noqa: S603 - fixed argument list
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--app-dir",
-            str(REPO),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-        ],
-        env=env,
-        cwd=tmp_path,
-    )
-    base = f"http://127.0.0.1:{port}"
-    try:
-        for _ in range(100):
-            if proc.poll() is not None:
-                pytest.fail(f"server exited early with code {proc.returncode}")
-            try:
-                urllib.request.urlopen(base + "/health", timeout=1)  # noqa: S310
-                break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            pytest.fail("server did not start")
-        yield base
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-@pytest.fixture
-def page(server: str) -> Iterator[Page]:
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        context = browser.new_context(
-            http_credentials={"username": USER, "password": PASSWORD},
-            viewport={"width": 1200, "height": 800},
-        )
-        context.route(
-            "**/*.tile.openstreetmap.org/**",
-            lambda route: route.fulfill(status=200, content_type="image/png", body=BLANK_TILE),
-        )
-        page = context.new_page()
-        page.problems = []  # type: ignore[attr-defined]
-        # CSP violations show up as console errors; failed script loads as page errors.
-        page.on(
-            "console",
-            lambda m: page.problems.append(m.text) if m.type == "error" else None,  # type: ignore[attr-defined]
-        )
-        page.on("pageerror", lambda e: page.problems.append(str(e)))  # type: ignore[attr-defined]
-        yield page
-        browser.close()
 
 
 def area_coordinates(page: Page, base: str) -> list:

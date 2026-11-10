@@ -1,0 +1,166 @@
+"""Listings for the map and list (read-only), plus the source list for the filter UI.
+
+Scraped fields are untrusted. The two that become links or image paths (url, thumbnail_path)
+are sanitized here, once, so the frontend can only ever receive a safe value or null.
+"""
+
+import sqlite3
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+from urllib.parse import quote, urlsplit
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import Path as PathParam
+
+from app.db import repo
+from app.scraping.sources import ALL_SOURCES, enabled_sources
+
+# SQLite INTEGER is signed 64-bit; larger ids would raise OverflowError (a 500) in sqlite3.
+MAX_DB_ID = 2**63 - 1
+MAX_PRICE = 10**10  # EUR; far above any listing, far below sqlite's integer limit
+MAX_AREA = 10**7  # m2 or ares
+
+ListingType = Literal["apartment", "house", "land"]
+Status = Literal["all", "new", "price_dropped", "removed"]
+SourceName = Annotated[str, Query(max_length=50)]
+
+router = APIRouter(prefix="/api")
+
+
+def _db(request: Request) -> sqlite3.Connection:
+    return request.app.state.db
+
+
+def safe_url(source: str, url: str | None) -> str | None:
+    """Only https links on the source's own domain (or a subdomain) are passed on.
+    Blocks javascript:/data: URLs and links a hostile page could have injected."""
+    registered = ALL_SOURCES.get(source)
+    if registered is None or not url:
+        return None
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    domain = registered.domain
+    if parts.scheme != "https" or not (host == domain or host.endswith("." + domain)):
+        return None
+    return url
+
+
+def thumbnail_url(path: str | None) -> str | None:
+    """thumbnail_path is relative to data/thumbnails. /thumbs serves exactly that folder;
+    an odd-looking path is dropped rather than trusted."""
+    if not path or path.startswith(("/", "\\")) or "\\" in path:
+        return None
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return None
+    return "/thumbs/" + quote(path)
+
+
+def _public(row: dict[str, Any]) -> dict[str, Any]:
+    price, previous = row["price"], row["previous_price"]
+    return {
+        "id": row["id"],
+        "source": row["source"],
+        "title": row["title"],
+        "type": row["type"],
+        "price": price,
+        "previous_price": previous,
+        "price_dropped": price is not None and previous is not None and previous > price,
+        "area_m2": row["area_m2"],
+        "plot_ares": row["plot_ares"],
+        "rooms": row["rooms"],
+        "address": row["address"],
+        "lat": row["lat"],
+        "lon": row["lon"],
+        "geo_precision": row["geo_precision"],
+        "thumbnail_url": thumbnail_url(row["thumbnail_path"]),
+        "url": safe_url(row["source"], row["url"]),
+        "first_seen": row["first_seen"],
+        "last_seen": row["last_seen"],
+        "removed_at": row["removed_at"],
+        "group_id": row["group_id"],
+    }
+
+
+def _normalize_since(value: str) -> str:
+    """Accept any ISO-8601 timestamp (JS toISOString has milliseconds) and convert it to the
+    DB's own text format so the string comparison in SQL is correct."""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="since must be an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@router.get("/listings")
+def list_listings(
+    request: Request,
+    price_min: Annotated[int | None, Query(ge=0, le=MAX_PRICE)] = None,
+    price_max: Annotated[int | None, Query(ge=0, le=MAX_PRICE)] = None,
+    type: Annotated[list[ListingType] | None, Query(max_length=3)] = None,  # noqa: A002
+    # area_* filter living area in m2 (apartments/houses); plot_* filter plot size in ares
+    # (land and houses). They are separate because the two units are not comparable.
+    area_min: Annotated[float | None, Query(ge=0, le=MAX_AREA)] = None,
+    area_max: Annotated[float | None, Query(ge=0, le=MAX_AREA)] = None,
+    plot_min: Annotated[float | None, Query(ge=0, le=MAX_AREA)] = None,
+    plot_max: Annotated[float | None, Query(ge=0, le=MAX_AREA)] = None,
+    source: Annotated[list[SourceName] | None, Query(max_length=50)] = None,
+    status: Status = "all",
+    include_removed: bool = False,
+    # Needed for status=new: only listings first seen after this instant. The browser sends its
+    # own "last visit" timestamp. Also usable on its own as a plain filter.
+    since: Annotated[str | None, Query(max_length=40)] = None,
+    limit: Annotated[int, Query(ge=1, le=10000)] = 5000,
+) -> list[dict[str, Any]]:
+    """Listings inside the current search area. Removed ones are hidden unless
+    status=removed or include_removed=true."""
+    for low, high, name in (
+        (price_min, price_max, "price"),
+        (area_min, area_max, "area"),
+        (plot_min, plot_max, "plot"),
+    ):
+        if low is not None and high is not None and low > high:
+            raise HTTPException(status_code=422, detail=f"{name}_min is greater than {name}_max")
+    if status == "new" and since is None:
+        raise HTTPException(status_code=422, detail="status=new requires since")
+    rows = repo.list_listings(
+        _db(request),
+        price_min=price_min,
+        price_max=price_max,
+        types=tuple(dict.fromkeys(type or ())),
+        area_min=area_min,
+        area_max=area_max,
+        plot_min=plot_min,
+        plot_max=plot_max,
+        sources=tuple(dict.fromkeys(source or ())),
+        status=status,
+        include_removed=include_removed,
+        since=_normalize_since(since) if since is not None else None,
+        limit=limit,
+    )
+    return [_public(r) for r in rows]
+
+
+@router.get("/listings/{listing_id}")
+def get_listing(
+    request: Request, listing_id: Annotated[int, PathParam(ge=1, le=MAX_DB_ID)]
+) -> dict[str, Any]:
+    detail = repo.get_listing_detail(_db(request), listing_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Unknown listing")
+    return {
+        **_public(detail),
+        "price_history": detail["price_history"],
+        # Same listing from other sites (M9 fills group_id). Includes this listing itself.
+        "group": [_public(g) for g in detail["group"]],
+    }
+
+
+@router.get("/sources")
+def list_sources(request: Request) -> list[dict[str, Any]]:
+    enabled = {s.name for s in enabled_sources(request.app.state.settings)}
+    return [
+        {"name": s.name, "domain": s.domain, "enabled": s.name in enabled}
+        for s in ALL_SOURCES.values()
+    ]

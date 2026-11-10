@@ -285,3 +285,104 @@ def _recompute_in_polygon(conn: sqlite3.Connection, ring: list[tuple[float, floa
             conn.execute("UPDATE listings SET in_polygon = ? WHERE id = ?", (inside, row["id"]))
             changed += 1
     return changed
+
+
+# ---- listings for the UI -----------------------------------------------------------------
+# Read-only queries behind /api/listings. WHERE clauses are assembled from the fixed fragments
+# below and every value is a bound parameter; user input never becomes SQL text.
+
+# previous_price = the most recent history price that differs from the current one. Looking at
+# "differs from now" (not "the row before the last") makes 100 -> 90 -> 100 a non-drop.
+_UI_COLUMNS = (
+    "l.id, l.source, l.url, l.title, l.type, l.price, l.area_m2, l.plot_ares, l.rooms,"
+    " l.address, l.lat, l.lon, l.geo_precision, l.thumbnail_path, l.first_seen, l.last_seen,"
+    " l.removed_at, l.group_id,"
+    " (SELECT ph.price FROM price_history ph WHERE ph.listing_id = l.id AND ph.price != l.price"
+    "  ORDER BY ph.id DESC LIMIT 1) AS previous_price"
+)
+
+
+def list_listings(
+    conn: sqlite3.Connection,
+    *,
+    price_min: int | None = None,
+    price_max: int | None = None,
+    types: tuple[str, ...] = (),
+    area_min: float | None = None,
+    area_max: float | None = None,
+    plot_min: float | None = None,
+    plot_max: float | None = None,
+    sources: tuple[str, ...] = (),
+    status: str = "all",
+    include_removed: bool = False,
+    since: str | None = None,
+    limit: int = 5000,
+) -> list[dict[str, Any]]:
+    """Listings inside the default area (in_polygon = 1), filtered. `since` is an ISO timestamp
+    in the DB's own format; only listings first seen after it are returned."""
+    where = ["l.in_polygon = 1"]
+    params: list[Any] = []
+    ranges = (
+        ("l.price", price_min, price_max),
+        ("l.area_m2", area_min, area_max),
+        ("l.plot_ares", plot_min, plot_max),
+    )
+    for column, low, high in ranges:
+        if low is not None:
+            where.append(f"{column} >= ?")
+            params.append(low)
+        if high is not None:
+            where.append(f"{column} <= ?")
+            params.append(high)
+    if types:
+        where.append("l.type IN (" + ",".join("?" * len(types)) + ")")
+        params.extend(types)
+    if sources:
+        where.append("l.source IN (" + ",".join("?" * len(sources)) + ")")
+        params.extend(sources)
+    if since is not None:
+        where.append("l.first_seen > ?")
+        params.append(since)
+    if status == "removed":
+        where.append("l.removed_at IS NOT NULL")
+    elif not include_removed:
+        where.append("l.removed_at IS NULL")
+    # previous_price is a computed column, so the price-drop test has to sit one level out.
+    outer = " WHERE previous_price > price" if status == "price_dropped" else ""
+    sql = (
+        f"SELECT * FROM (SELECT {_UI_COLUMNS} FROM listings l WHERE "  # noqa: S608
+        + " AND ".join(where)
+        + f"){outer} ORDER BY id LIMIT ?"
+    )
+    params.append(limit)
+    with _area_write_lock:  # see get_listing_detail
+        return [dict(r) for r in conn.execute(sql, params)]
+
+
+def get_listing_detail(conn: sqlite3.Connection, listing_id: int) -> dict[str, Any] | None:
+    """One listing with its full price history and the listings sharing its group_id (itself
+    included; just itself while ungrouped). Several statements on the shared connection, so
+    they run under the same lock that serializes area saves: no half-written state is read."""
+    with _area_write_lock:
+        row = conn.execute(
+            f"SELECT {_UI_COLUMNS} FROM listings l WHERE l.id = ?",  # noqa: S608
+            (listing_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        history = conn.execute(
+            "SELECT price, seen_at FROM price_history WHERE listing_id = ? ORDER BY id",
+            (listing_id,),
+        ).fetchall()
+        if row["group_id"] is None:
+            group = [row]
+        else:
+            group = conn.execute(
+                f"SELECT {_UI_COLUMNS} FROM listings l WHERE l.group_id = ? ORDER BY l.id",  # noqa: S608
+                (row["group_id"],),
+            ).fetchall()
+    return {
+        **dict(row),
+        "price_history": [dict(h) for h in history],
+        "group": [dict(g) for g in group],
+    }

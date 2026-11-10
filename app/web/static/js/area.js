@@ -99,6 +99,12 @@
     }
   }
 
+  // The server recomputes which listings are inside the area whenever it changes, so the
+  // listings must be fetched again (filters.js listens for this).
+  function listingsChanged() {
+    document.dispatchEvent(new Event("mapper:refresh"));
+  }
+
   async function refresh(fit) {
     const area = await api("GET", "/api/area");
     showPolygon(area.geojson, fit);
@@ -134,6 +140,7 @@
       showPolygon(saved.geojson, false);
       setEditing(false);
       await loadHistory();
+      listingsChanged();
       say("Saved as version #" + saved.id + ".", "ok");
     } catch (e) {
       // Stay in edit mode so the user can fix the shape.
@@ -159,6 +166,7 @@
       const saved = await api("POST", "/api/area/revert/" + encodeURIComponent(id));
       showPolygon(saved.geojson, true);
       await loadHistory();
+      listingsChanged();
       say("Version #" + id + " restored and saved as #" + saved.id + ".", "ok");
     } catch (e) {
       say(e.message, "error");

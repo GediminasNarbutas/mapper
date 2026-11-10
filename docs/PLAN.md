@@ -90,12 +90,12 @@ These need you. Claude verifies each one at the start of M1 and stops if any is 
 - **Review:** `ecc:python-reviewer`, `ecc:code-reviewer`
 
 ## M4 — Map UI: markers, hover, filters, clustering, list, status
-- [ ] `api/listings.py`: `GET /api/listings` (in-polygon, filters: price min/max, type, area_m2 range, source, status new/price-dropped/removed), `GET /api/listings/{id}` with price history and dedupe group sources
-- [ ] `js/map.js`: clustered markers, color by type, distinct style for approx location / price drop / new
-- [ ] Hover tooltip: thumbnail, price, type, m²/ares, address; click → popup with link(s) to original listing(s) (opens new tab, `rel="noopener noreferrer"`)
-- [ ] `js/filters.js`, `js/list.js` (sortable table, synced with map selection), `js/status.js` (last run, per-site result, blocked sites with solve link)
-- [ ] "New since last visit" highlight (per-browser `localStorage` timestamp)
-- [ ] `api/runs.py`: `GET /api/runs/latest`, `GET /api/runs`
+- [x] `api/listings.py`: `GET /api/listings` (in-polygon, filters: price min/max, type, area_m2 range, source, status new/price-dropped/removed), `GET /api/listings/{id}` with price history and dedupe group sources
+- [x] `js/map.js`: clustered markers, color by type, distinct style for approx location / price drop / new
+- [x] Hover tooltip: thumbnail, price, type, m²/ares, address; click → popup with link(s) to original listing(s) (opens new tab, `rel="noopener noreferrer"`)
+- [x] `js/filters.js`, `js/list.js` (sortable table, synced with map selection), `js/status.js` (last run, per-site result, blocked sites with solve link)
+- [x] "New since last visit" highlight (per-browser `localStorage` timestamp)
+- [x] `api/runs.py`: `GET /api/runs/latest`, `GET /api/runs`
 - **Acceptance:** with seeded test data (fixture-derived), hover shows card, link opens listing, filters and list stay in sync, scraped text is escaped (XSS fixture test)
 - **Review:** `ecc:code-reviewer`; UI check with `ecc:browser-qa`
 

@@ -52,6 +52,315 @@ body {
   color: #166534;
 }
 
+#toolbar .spacer {
+  flex: 1;
+}
+
+/* Map on the left (primary), side panel on the right. min-height: 0 lets the row shrink to the
+   window instead of growing with the table. */
+#main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
 #map {
   flex: 1;
+  min-width: 0;
+}
+
+#side {
+  width: 400px;
+  overflow-y: auto;
+  border-left: 1px solid #d1d5db;
+  background: #fafafa;
+}
+
+#side > section,
+#side > details {
+  padding: 8px 10px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+#side h2 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  text-transform: uppercase;
+  color: #4b5563;
+}
+
+#side summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+/* ---- scrape status ---- */
+#run-sources {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.run-source {
+  padding: 4px 0;
+  border-top: 1px solid #eee;
+}
+
+.run-counts {
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.run-error {
+  color: #b91c1c;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: #e5e7eb;
+}
+
+.badge.st-ok { background: #dcfce7; color: #166534; }
+.badge.st-failed { background: #fee2e2; color: #991b1b; }
+.badge.st-blocked { background: #fef3c7; color: #92400e; }
+.badge.st-running, .badge.st-pending { background: #dbeafe; color: #1e40af; }
+
+#run-message {
+  margin-left: 6px;
+  color: #92400e;
+}
+
+/* ---- filters ---- */
+.field-row {
+  margin: 6px 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.field-row input[type="number"] {
+  width: 90px;
+}
+
+.field-row.checks > span {
+  min-width: 48px;
+}
+
+.field-row.checks label {
+  margin-right: 6px;
+}
+
+.error {
+  color: #b91c1c;
+}
+
+.legend {
+  margin: 6px 0 0;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 2px;
+  background: var(--pin-color);
+}
+
+.swatch.pin-apartment { border-radius: 50%; }
+.swatch.pin-house { border-radius: 2px; }
+.swatch.pin-land { transform: rotate(45deg) scale(0.85); }
+
+/* ---- list ---- */
+#list-wrap {
+  margin-top: 6px;
+}
+
+#list-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+#list-table th {
+  position: sticky;
+  top: 0;
+  background: #f3f4f6;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+#list-table th[aria-sort="ascending"]::after { content: " B2"; font-size: 9px; }
+#list-table th[aria-sort="descending"]::after { content: " BC"; font-size: 9px; }
+
+#list-table th,
+#list-table td {
+  padding: 3px 4px;
+  border-bottom: 1px solid #eee;
+}
+
+#list-table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+#list-body tr {
+  cursor: pointer;
+}
+
+#list-body tr:hover,
+#list-body tr.hover {
+  background: #e0f2fe;
+}
+
+#list-body tr.selected {
+  background: #bfdbfe;
+}
+
+#list-body tr.row-new td:first-child {
+  box-shadow: inset 3px 0 0 #facc15;
+}
+
+#list-body tr.row-drop td:first-child {
+  color: #b91c1c;
+}
+
+#list-body tr.row-removed {
+  color: #9ca3af;
+  text-decoration: line-through;
+}
+
+/* ---- map pins ----
+   Colour + shape = type. The pin box itself is empty; ::before draws the shape and ::after the
+   price-drop badge. Classes are set by map.js (iconFor). */
+.pin-apartment { --pin-color: #7c3aed; }
+.pin-house { --pin-color: #ea580c; }
+.pin-land { --pin-color: #16a34a; }
+
+.pin {
+  background: none;
+  border: 0;
+}
+
+.pin::before {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  box-sizing: border-box;
+  background: var(--pin-color, #6b7280);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.pin-apartment::before { border-radius: 50%; }
+.pin-house::before { border-radius: 3px; }
+.pin-land::before { transform: rotate(45deg) scale(0.85); }
+
+/* Approximate location: hollow with a dashed outline instead of a solid dot. */
+.pin-approx::before {
+  background: #fff;
+  border: 2px dashed var(--pin-color, #6b7280);
+}
+
+/* New since last visit: yellow ring around the shape. */
+.pin-new::before {
+  box-shadow: 0 0 0 3px #facc15, 0 0 8px 3px rgba(250, 204, 21, 0.9);
+}
+
+/* Price dropped: small red badge with an arrow, top right. */
+.pin-drop::after {
+  content: "93";
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #dc2626;
+  color: #fff;
+  font: 700 10px/14px sans-serif;
+  text-align: center;
+}
+
+.pin-removed { opacity: 0.45; }
+
+/* Highlight from hovering a list row (also applied to a cluster that hides the marker). */
+.pin-hover::before { outline: 3px solid #111827; outline-offset: 1px; }
+.marker-cluster.pin-hover { outline: 3px solid #111827; border-radius: 50%; }
+
+/* ---- hover card and popup ---- */
+.leaflet-tooltip.card-tip {
+  white-space: normal;
+  width: 260px;
+  padding: 0;
+}
+
+.card {
+  display: flex;
+  gap: 8px;
+  padding: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.card-thumb {
+  width: 88px;
+  height: 66px;
+  object-fit: cover;
+  border-radius: 3px;
+  flex: none;
+}
+
+.card-body {
+  min-width: 0;
+}
+
+.card-price {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.card-was {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: #991b1b;
+  text-decoration: line-through;
+}
+
+.card-title,
+.card-address {
+  overflow-wrap: anywhere;
+}
+
+.card-meta {
+  color: #6b7280;
+}
+
+.card-links a {
+  display: block;
+  margin-top: 4px;
+}
+
+.card-history-title {
+  margin-top: 6px;
+  font-weight: 600;
+}
+
+.card-history-list {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+
+.leaflet-popup-content {
+  margin: 4px;
 }
