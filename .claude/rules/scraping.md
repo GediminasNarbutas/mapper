@@ -1,0 +1,47 @@
+# Scraping rules
+
+## Etiquette (mandatory)
+- Schedule: **one run per day** (configurable `SCRAPE_CRON`, default `0 4 * * *` Europe/Vilnius).
+- Per-site rate limit: min 3 s + random 0–3 s jitter between page loads; max 1 concurrent page per site.
+- Sites run sequentially within a run. Never parallelize requests to one site.
+- Stop paginating once listings fall outside the polygon's bounding box or a page has no new IDs.
+- Prefer site search/filter URLs scoped to Palanga municipality + listing type, so fewer pages are fetched.
+- Read `robots.txt` once per site during implementation. Note the result in the source module docstring.
+  If a needed path is disallowed, stop and flag it in PLAN.md as a blocker. Don't silently ignore it.
+- Identify honestly: regular Chromium user agent from Playwright, no UA rotation, no proxy rotation.
+
+## Anti-bot handling — "polite + manual solve"
+1. Use a **persistent Playwright context per site** (`data/browser/<site>/`) so cookies and solved
+   challenges survive between runs.
+2. Detect blocks: HTTP 403/429/503, Cloudflare challenge markers, CAPTCHA iframes (reCAPTCHA,
+   hCaptcha, Turnstile), or zero listings on a page that normally has some.
+3. On block: mark `run_sources.blocked=1`, pause that site, keep the page open on the Xvfb display,
+   post a Discord alert with the solve link `/captcha/<site>`, and continue with the other sites.
+4. The user solves it via noVNC (proxied behind app auth). On "Done", the app resumes that site in
+   the same context. If nothing is solved within `CAPTCHA_TIMEOUT_MIN` (default 30), skip the site
+   for this run.
+5. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-evasion plugins, residential
+   proxies, faking clicks on challenges.
+
+## Data extraction
+- Extract: source_id, url, title, type, price (EUR int), area_m2, plot_ares (land), rooms, address,
+  coords if embedded (JSON-LD, map data attributes, inline scripts), thumbnail URL.
+- Location resolution order: embedded coords → Nominatim (1 req/s, cached in `geocode_cache`,
+  custom UA `mapper-local/1.0` without personal contact data) → settlement centroid with
+  `geo_precision='approx'`.
+- Thumbnails: download once to `data/thumbnails/<source>/<source_id>.jpg`, max 400 px wide. Skip if it already exists.
+- Point-in-polygon filtering happens **after** geocoding. Listings outside the current default
+  polygon are stored, but they're hidden on the map and excluded from notifications.
+
+## Lifecycle
+- Upsert by (source, source_id). Insert a `price_history` row whenever the price changes.
+- A listing not seen during a **successful** (not blocked) run of its source for 2 consecutive
+  runs → set `removed_at`. If it reappears → clear `removed_at`.
+- Cross-site dedupe (`core/dedupe.py`): same type, distance < 50 m (or same normalized address),
+  area within ±5 %, price within ±10 % → same `group_id`. Map shows one marker per group, with all sources linked.
+
+## Adding a source (must follow `docs/adding-a-source.md`)
+1. Save 2–3 fixture pages (search results + detail) to `tests/sources/fixtures/<site>/`.
+2. Implement `app/scraping/sources/<site>.py` (implements `Source`).
+3. Fixture tests first (TDD), then a single live smoke test.
+4. Register in the sources list in settings. Each source has an enable/disable toggle.
