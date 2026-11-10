@@ -10,10 +10,14 @@ L.Icon.Default.imagePath = "/static/vendor/leaflet-1.9.4/images/";
 // Rough middle of the Palanga coast; area.js re-centers on the polygon once it is loaded.
 window.mapperMap = L.map("map").setView([55.95, 21.07], 11);
 
-// OSM tile usage policy requires visible attribution. Tiles are fetched by the browser
-// directly from OSM (allowed by the CSP img-src).
-L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+// OSM tile usage policy (https://operations.osmfoundation.org/policies/tiles/): visible
+// attribution, the current single-host URL (no a/b/c subdomains), and a valid Referer.
+// The app sends `Referrer-Policy: no-referrer` everywhere, which made OSM block every tile
+// (403). So ONLY the tile <img> requests opt back in, sending just our origin
+// (e.g. http://192.168.1.10:8080/), never page paths or query strings.
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19,
+  referrerPolicy: "strict-origin-when-cross-origin",
   attribution:
     '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
 }).addTo(window.mapperMap);

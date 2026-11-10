@@ -63,3 +63,16 @@ def test_cancel_discards_changes(page: Page, server: str) -> None:
     expect(page.locator("#status")).to_contain_text("discarded")
     assert area_coordinates(page, server) == original
     assert page.problems == []  # type: ignore[attr-defined]
+
+
+def test_osm_tiles_use_single_host_and_send_only_the_origin_as_referer(
+    page: Page, server: str
+) -> None:
+    # OSM's tile policy blocks tile requests without a Referer (403 "Access blocked"), and our
+    # page-wide Referrer-Policy is no-referrer, so the tile layer must opt back in, origin only.
+    page.goto(server + "/?type=land")
+    expect(page.locator(".leaflet-tile-loaded").first).to_be_visible()
+    referers = page.tile_referers  # type: ignore[attr-defined]
+    assert referers, "no tile was requested from https://tile.openstreetmap.org/"
+    assert all(r == server + "/" for r in referers), referers
+    assert not page.problems  # type: ignore[attr-defined]  (no CSP violations)

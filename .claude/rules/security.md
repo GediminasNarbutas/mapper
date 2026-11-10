@@ -28,7 +28,10 @@
   the Lithuania bbox, closed ring, no self-intersection check required (but reject NaN/inf).
 - Escape all scraped text before inserting into the DOM (`textContent`, never `innerHTML` with scraped data).
   Listing URLs are rendered only if they start with `https://` and the host matches the source's domain.
-- Strict Content-Security-Policy: `default-src 'self'; img-src 'self' https://*.tile.openstreetmap.org data:;
+- OSM tiles: `https://tile.openstreetmap.org/{z}/{x}/{y}.png` with Leaflet `referrerPolicy:
+  "strict-origin-when-cross-origin"` on the tile layer only. OSM's tile policy blocks requests
+  without a Referer (403), and the page-wide `no-referrer` would otherwise strip it.
+- Strict Content-Security-Policy: `default-src 'self'; img-src 'self' https://tile.openstreetmap.org data:;
   connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'`. Plus `X-Content-Type-Options`,
   `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN`.
 

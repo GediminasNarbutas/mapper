@@ -30,7 +30,7 @@ from app.settings import Settings
 
 # Exactly as specified in .claude/rules/security.md.
 CSP = (
-    "default-src 'self'; img-src 'self' https://*.tile.openstreetmap.org data:; "
+    "default-src 'self'; img-src 'self' https://tile.openstreetmap.org data:; "
     "connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'"
 )
 SECURITY_HEADERS = {

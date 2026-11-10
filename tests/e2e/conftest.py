@@ -102,12 +102,17 @@ def page(server: str) -> Iterator[Page]:
             http_credentials={"username": USER, "password": PASSWORD},
             viewport={"width": 1200, "height": 800},
         )
-        context.route(
-            "**/*.tile.openstreetmap.org/**",
-            lambda route: route.fulfill(status=200, content_type="image/png", body=BLANK_TILE),
-        )
+        tile_referers: list[str | None] = []
+
+        def stub_tile(route) -> None:  # noqa: ANN001 - playwright Route
+            # Record what OSM would see: its tile policy blocks requests without a Referer.
+            tile_referers.append(route.request.headers.get("referer"))
+            route.fulfill(status=200, content_type="image/png", body=BLANK_TILE)
+
+        context.route("https://tile.openstreetmap.org/**", stub_tile)
         page = context.new_page()
         page.problems = []  # type: ignore[attr-defined]
+        page.tile_referers = tile_referers  # type: ignore[attr-defined]
         # CSP violations show up as console errors; failed script loads as page errors.
         page.on(
             "console",
