@@ -40,9 +40,16 @@ window.mapperMarkers = (function () {
     if (listing.price_dropped) classes.push("pin-drop");
     if (window.mapperVisit.isNew(listing)) classes.push("pin-new");
     if (listing.removed_at) classes.push("pin-removed");
+    // A group of duplicates (same property on several sites) is one pin with a "×N" badge.
+    // The badge is a DOM node built with textContent; group_size is a server-side integer.
+    let badge = "";
+    if (listing.group_size > 1) {
+      classes.push("pin-group");
+      badge = el("span", "pin-count", "×" + listing.group_size);
+    }
     return L.divIcon({
       className: classes.join(" "),
-      html: "", // no markup here: nothing scraped may ever go into a divIcon
+      html: badge, // empty or our own badge node: nothing scraped may ever go into a divIcon
       iconSize: [22, 22],
       iconAnchor: [11, 11],
     });
@@ -52,6 +59,17 @@ window.mapperMarkers = (function () {
     if (!fmt.isHttps(listing.url)) return null; // the server already null-ed unsafe URLs
     const a = el("a", "card-link", "Open listing on " + listing.source);
     a.href = listing.url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    return a;
+  }
+
+  // One line per site for a duplicate group: "source: price", linked when the URL is usable.
+  function siblingLink(sibling) {
+    const text = sibling.source + ": " + fmt.price(sibling.price);
+    if (!fmt.isHttps(sibling.url)) return el("span", "card-link", text);
+    const a = el("a", "card-link", text);
+    a.href = sibling.url;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     return a;
@@ -78,7 +96,7 @@ window.mapperMarkers = (function () {
     if (listing.rooms !== null) facts.push(listing.rooms + " rooms");
     body.appendChild(el("div", "card-facts", facts.filter(Boolean).join(" · ")));
     if (listing.address) body.appendChild(el("div", "card-address", listing.address));
-    const meta = [listing.source];
+    const meta = [listing.group_size > 1 ? listing.group_sources.join(", ") : listing.source];
     if (listing.geo_precision === "approx") meta.push("approximate location");
     if (listing.removed_at) meta.push("removed");
     body.appendChild(el("div", "card-meta", meta.join(" · ")));
@@ -104,10 +122,7 @@ window.mapperMarkers = (function () {
         if (!detail) return;
         if (detail.group.length > 1) {
           links.replaceChildren();
-          for (const sibling of detail.group) {
-            const a = link(sibling);
-            if (a) links.appendChild(a);
-          }
+          for (const sibling of detail.group) links.appendChild(siblingLink(sibling));
         }
         if (detail.price_history.length > 0) {
           history.appendChild(el("div", "card-history-title", "Price history"));

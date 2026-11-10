@@ -19,6 +19,7 @@ class Event:
     url: str = "https://fake.lt/1"
     source: str = "fake"
     type: str = "apartment"
+    also_on: list = field(default_factory=list)
 
 
 @dataclass
@@ -242,3 +243,15 @@ def test_retry_wait_is_not_allowed_to_overrun_the_deadline() -> None:
     )
     assert not n.failure("a", "b")
     assert len(calls) == 1  # 8 s used + 10 s wait would pass the 15 s budget
+
+
+def test_new_listing_also_on_other_sites_says_so() -> None:
+    rec = Recorder()
+    notifier(rec).new_listings([Event(also_on=["kampas", "rinka"])], DOMAINS)
+    assert rec.bodies[0]["embeds"][0]["description"].endswith("also on kampas, rinka")
+    rec = Recorder()
+    events = [
+        Event(also_on=["kampas"], url=f"https://fake.lt/{i}") for i in range(DIGEST_THRESHOLD + 1)
+    ]
+    notifier(rec).new_listings(events, DOMAINS)
+    assert "(also on kampas)" in rec.bodies[0]["embeds"][0]["description"]

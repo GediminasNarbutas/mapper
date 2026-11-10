@@ -72,6 +72,7 @@ class ListingEvent:
     type: str
     price: int | None
     old_price: int | None = None  # set for price drops
+    also_on: list[str] = field(default_factory=list)  # other sites with the same property
 
 
 @dataclass
@@ -187,6 +188,27 @@ class _Context:
     ring: Ring | None
     result: RunResult
     details_used: int = 0  # detail pages fetched so far for the current source
+
+
+def _group_and_filter_events(conn: Any, result: RunResult) -> None:
+    """Cross-site dedupe after the sources ran, then trim the "new listing" events: a listing
+    that joined a group is the same property already known from another site, so it is only
+    announced when it is the group's oldest member (listings found in this very run on two
+    sites produce one message), and then with "also on <sites>". Price drops are untouched:
+    a drop on any member is news."""
+    changed = repo.recompute_groups(conn)
+    kept = []
+    for event in result.new_in_polygon:
+        group_id = repo.get_group_id(conn, event.listing_id)
+        members = repo.group_members(conn, group_id) if group_id is not None else []
+        if members and members[0]["id"] != event.listing_id:
+            continue  # an older member exists: not a new property
+        event.also_on = sorted({m["source"] for m in members if m["id"] != event.listing_id})
+        kept.append(event)
+    logger.info(
+        "event=dedupe changed=%d new_suppressed=%d", changed, len(result.new_in_polygon) - len(kept)
+    )
+    result.new_in_polygon = kept
 
 
 def _detail_due(existing: Any) -> bool:
@@ -479,6 +501,10 @@ def run_scrape(
             if solved is not None:
                 result.sources[index] = solved
                 _record_source(ctx, run_source_id, solved)
+        try:
+            _group_and_filter_events(conn, result)
+        except Exception:  # noqa: BLE001 - a dedupe problem must not lose the run's results
+            logger.exception("event=dedupe_failed")
         statuses = {s.status for s in result.sources}
         if statuses <= {"ok"}:
             result.status = "ok"

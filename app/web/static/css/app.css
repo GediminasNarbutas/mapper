@@ -296,6 +296,19 @@ body {
   text-align: center;
 }
 
+/* Duplicate group (same property on several sites): "xN" badge, bottom right. */
+.pin-count {
+  position: absolute;
+  bottom: -6px;
+  right: -8px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: #111827;
+  color: #fff;
+  font: 700 10px/14px sans-serif;
+  pointer-events: none;
+}
+
 .pin-removed { opacity: 0.45; }
 
 /* Highlight from hovering a list row (also applied to a cluster that hides the marker). */

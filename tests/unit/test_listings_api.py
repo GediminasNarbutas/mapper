@@ -43,7 +43,7 @@ def test_response_shape(client, auth, ids) -> None:
     assert set(row) == {
         "id", "source", "title", "type", "price", "previous_price", "price_dropped", "area_m2",
         "plot_ares", "rooms", "address", "lat", "lon", "geo_precision", "thumbnail_url", "url",
-        "first_seen", "last_seen", "removed_at", "group_id",
+        "first_seen", "last_seen", "removed_at", "group_id", "group_size", "group_sources",
     }  # fmt: skip
 
 
@@ -245,3 +245,81 @@ def test_thumbs_rejects_path_traversal(client, auth, ids, settings, path: str) -
 
 def test_missing_thumbnail_is_404(client, auth) -> None:
     assert client.get("/thumbs/domoplius/none.webp", auth=auth).status_code == 404
+
+
+# ---- grouping (cross-site duplicates) ------------------------------------------------------
+
+
+def make_group(settings, ids, *members: str, group_id: int = 7) -> None:
+    conn = connect(settings.db_path)
+    try:
+        with conn:
+            for name in members:
+                conn.execute("UPDATE listings SET group_id = ? WHERE id = ?", (group_id, ids[name]))
+    finally:
+        conn.close()
+
+
+def set_listing(settings, listing_id: int, **fields) -> None:
+    conn = connect(settings.db_path)
+    try:
+        with conn:
+            for column, value in fields.items():
+                conn.execute(f"UPDATE listings SET {column} = ? WHERE id = ?", (value, listing_id))  # noqa: S608
+    finally:
+        conn.close()
+
+
+def test_singletons_report_size_one(client, auth, ids) -> None:
+    row = next(r for r in get(client, auth) if r["id"] == ids["apt"])
+    assert row["group_size"] == 1
+    assert row["group_sources"] == ["domoplius"]
+
+
+def test_group_by_collapses_to_one_item_with_sources(client, auth, ids, settings) -> None:
+    set_listing(settings, ids["house"], source="kampas")
+    make_group(settings, ids, "apt", "house", "land")
+    rows = get(client, auth)
+    group = [r for r in rows if r["group_id"] == 7]
+    assert len(group) == 1
+    assert group[0]["group_size"] == 3
+    assert group[0]["group_sources"] == ["domoplius", "kampas", "domoplius"]
+    assert len(rows) == len(VISIBLE) - 2
+
+
+def test_group_by_false_returns_every_listing(client, auth, ids, settings) -> None:
+    make_group(settings, ids, "apt", "house")
+    rows = get(client, auth, group_by="false")
+    assert names(rows, ids) == VISIBLE
+    assert all(r["group_size"] == 2 for r in rows if r["group_id"] == 7)
+
+
+def test_representative_is_best_precision_then_oldest(client, auth, ids, settings) -> None:
+    # apt: exact (lowest id of the three), house: approx, land: geocoded.
+    make_group(settings, ids, "apt", "house", "land")
+    assert names(get(client, auth), ids) >= {"apt"}
+    assert not names(get(client, auth), ids) & {"house", "land"}
+    # Make apt only geocoded: tie with land on precision, the older (lower id) apt still wins.
+    set_listing(settings, ids["apt"], geo_precision="geocoded")
+    assert {"apt"} <= names(get(client, auth), ids)
+    # Now land is the only exact one and takes over.
+    set_listing(settings, ids["land"], geo_precision="exact")
+    shown = names(get(client, auth), ids)
+    assert "land" in shown
+    assert not shown & {"apt", "house"}
+
+
+def test_filters_apply_to_the_representative_only(client, auth, ids, settings) -> None:
+    make_group(settings, ids, "apt", "land")  # representative: apt (exact, 150000)
+    assert "apt" in names(get(client, auth, price_min=140000), ids)
+    # land (80000) is a member but not the representative: the group does not match its price.
+    assert names(get(client, auth, price_max=90000), ids) == set()
+    assert names(get(client, auth, price_max=90000, group_by="false"), ids) == {"land"}
+
+
+def test_removed_members_do_not_count(client, auth, ids, settings) -> None:
+    make_group(settings, ids, "apt", "house")
+    set_listing(settings, ids["apt"], removed_at="2021-01-01T00:00:00Z")
+    rows = get(client, auth)
+    house = next(r for r in rows if r["id"] == ids["house"])
+    assert house["group_size"] == 1  # the group shrank to one active member

@@ -50,7 +50,10 @@
       if (listing.removed_at) row.classList.add("row-removed");
       if (listing.id === selectedId) row.classList.add("selected");
       // The address as a hover hint; attributes are not parsed as HTML.
-      row.title = [listing.title, listing.address].filter(Boolean).join(" - ");
+      const sites = listing.group_size > 1;
+      row.title = [listing.title, listing.address, sites ? listing.group_sources.join(", ") : ""]
+        .filter(Boolean)
+        .join(" - ");
       const perM2 = fmt.pricePerM2(listing);
       row.append(
         cell(fmt.price(listing.price) + (listing.price_dropped ? " ↓" : ""), "num"),
@@ -58,7 +61,7 @@
         cell(fmt.size(listing), "num"),
         cell(fmt.date(listing.first_seen)),
         cell(listing.type || ""),
-        cell(listing.source)
+        cell(sites ? listing.group_size + " sites" : listing.source)
       );
       body.appendChild(row);
     }

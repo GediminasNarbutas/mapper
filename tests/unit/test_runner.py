@@ -631,3 +631,43 @@ def test_thumbnail_download_has_a_total_deadline(tmp_path, monkeypatch) -> None:
     client = image_client([])
     assert download_thumbnail(client, "https://x.lt/a", tmp_path, "s", "1") is None
     assert not list(tmp_path.rglob("*.*"))
+
+
+# ---- cross-site dedupe after a run ---------------------------------------------------------
+
+
+def group_of(conn, listing_id: int):
+    return repo.get_group_id(conn, listing_id)
+
+
+def test_run_groups_duplicates_and_announces_the_property_once(settings, conn) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1", address="Gatve g. 5")], None)})
+    b = FakeSource("site_b", {"https://fake.lt/search": ([raw("9", address="Gatve g. 5")], None)})
+    result = go(settings, [a, b])
+
+    first, second = row(conn, "1", "site_a"), row(conn, "9", "site_b")
+    assert group_of(conn, first["id"]) == group_of(conn, second["id"]) == first["id"]
+    # Found in the same run on two sites: one "new" event, the oldest, listing the other site.
+    assert [e.source for e in result.new_in_polygon] == ["site_a"]
+    assert result.new_in_polygon[0].also_on == ["site_b"]
+
+
+def test_listing_joining_an_existing_group_is_not_new(settings, conn) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
+    first = go(settings, [a])
+    assert len(first.new_in_polygon) == 1
+
+    b = FakeSource("site_b", {"https://fake.lt/search": ([raw("9")], None)})
+    second = go(settings, [b])
+    assert second.sources[0].new == 1  # stored as a new row...
+    assert second.new_in_polygon == []  # ...but not announced: same property as site_a's
+    assert group_of(conn, row(conn, "9", "site_b")["id"]) == row(conn, "1", "site_a")["id"]
+
+
+def test_price_drop_on_a_group_member_still_notifies(settings, conn) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
+    b = FakeSource("site_b", {"https://fake.lt/search": ([raw("9")], None)})
+    go(settings, [a, b])
+    b.pages["https://fake.lt/search"] = ([raw("9", price=95_000)], None)
+    result = go(settings, [b])
+    assert [e.source for e in result.price_drops] == ["site_b"]

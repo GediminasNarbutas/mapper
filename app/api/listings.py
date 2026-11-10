@@ -107,10 +107,17 @@ def list_listings(
     # Needed for status=new: only listings first seen after this instant. The browser sends its
     # own "last visit" timestamp. Also usable on its own as a plain filter.
     since: Annotated[str | None, Query(max_length=40)] = None,
+    # One row per duplicate group (same property on several sites) instead of one per ad.
+    group_by: bool = True,
     limit: Annotated[int, Query(ge=1, le=10000)] = 5000,
 ) -> list[dict[str, Any]]:
     """Listings inside the current search area. Removed ones are hidden unless
-    status=removed or include_removed=true."""
+    status=removed or include_removed=true.
+
+    With group_by (default) a group of duplicates is one item: its representative (best
+    position precision, then oldest), plus group_size and group_sources. Filters are evaluated
+    on the representative, so e.g. a price filter looks at the representative's price. With
+    group_by=false every ad is returned; group_size/group_sources still describe its group."""
     for low, high, name in (
         (price_min, price_max, "price"),
         (area_min, area_max, "area"),
@@ -133,9 +140,15 @@ def list_listings(
         status=status,
         include_removed=include_removed,
         since=_normalize_since(since) if since is not None else None,
+        group_by=group_by,
         limit=limit,
     )
-    return [_public(r) for r in rows]
+    sources_by_group = repo.group_sources(_db(request))
+    items = []
+    for row in rows:
+        sources = sources_by_group.get(row["group_id"]) or [row["source"]]
+        items.append({**_public(row), "group_size": len(sources), "group_sources": sources})
+    return items
 
 
 @router.get("/listings/{listing_id}")
@@ -148,7 +161,7 @@ def get_listing(
     return {
         **_public(detail),
         "price_history": detail["price_history"],
-        # Same listing from other sites (M9 fills group_id). Includes this listing itself.
+        # Same listing from other sites (set by the dedupe pass after each run); includes itself.
         "group": [_public(g) for g in detail["group"]],
     }
 

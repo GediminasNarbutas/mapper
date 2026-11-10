@@ -135,9 +135,13 @@ class Notifier:
             price_text = f"{format_price(old_price)} → {format_price(event.price)} (−{pct:.0f}%)"
         else:
             price_text = format_price(event.price)
+        description = f"{price_text} · {clean(event.type, 20)} · {clean(event.source, 40)}"
+        also_on = getattr(event, "also_on", None)
+        if also_on:  # same property on other sites (cross-site dedupe)
+            description += " · also on " + ", ".join(clean(s, 40) for s in also_on)
         embed: dict[str, Any] = {
             "title": clean(event.title, TITLE_MAX) or "Listing",
-            "description": f"{price_text} · {clean(event.type, 20)} · {clean(event.source, 40)}",
+            "description": description,
             "color": color,
         }
         # The URL comes from a scraped page: link it only if it is https on the source's domain.
@@ -155,8 +159,11 @@ class Notifier:
             link = domains.get(e.source) and is_https_on_domain(e.url, domains[e.source])
             # <> stops Discord from unfurling a preview; safe_url keeps the URL from closing them
             suffix = f" <{safe_url(e.url)}>" if link else ""
+            also = getattr(e, "also_on", None)
+            also_text = " (also on " + ", ".join(clean(s, 40) for s in also) + ")" if also else ""
             lines.append(
-                f"{format_price(e.price)} · {clean(e.type, 20)} · {clean(e.title, 80)}{suffix}"
+                f"{format_price(e.price)} · {clean(e.type, 20)} · {clean(e.title, 80)}"
+                f"{also_text}{suffix}"
             )
         lines.append(f"\nOpen the map: {self.base_url}/")
         embed = {

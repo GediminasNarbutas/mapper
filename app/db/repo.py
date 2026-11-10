@@ -293,6 +293,59 @@ def _recompute_in_polygon(conn: sqlite3.Connection, ring: list[tuple[float, floa
     return changed
 
 
+def recompute_groups(conn: sqlite3.Connection) -> int:
+    """Cross-site dedupe (app.core.dedupe) over all active listings; writes group_id.
+    Singletons and removed listings get NULL. One transaction, only changed rows are written.
+    Returns how many rows changed. Meant for the runner's own connection."""
+    from app.core.dedupe import group_listings
+
+    rows = conn.execute(
+        "SELECT id, source, type, price, area_m2, plot_ares, address, lat, lon, geo_precision,"
+        " group_id FROM listings WHERE removed_at IS NULL"
+    ).fetchall()
+    groups = group_listings(rows)
+    changed = 0
+    with conn:
+        for row in rows:
+            wanted = groups.get(row["id"])
+            if wanted != row["group_id"]:
+                conn.execute("UPDATE listings SET group_id = ? WHERE id = ?", (wanted, row["id"]))
+                changed += 1
+        # Listings that went away since the last run leave their group too.
+        cur = conn.execute(
+            "UPDATE listings SET group_id = NULL"
+            " WHERE removed_at IS NOT NULL AND group_id IS NOT NULL"
+        )
+        changed += cur.rowcount
+    return changed
+
+
+def group_members(conn: sqlite3.Connection, group_id: int) -> list[sqlite3.Row]:
+    """(id, source) of the active members of one group, oldest first."""
+    return conn.execute(
+        "SELECT id, source FROM listings WHERE group_id = ? AND removed_at IS NULL ORDER BY id",
+        (group_id,),
+    ).fetchall()
+
+
+def get_group_id(conn: sqlite3.Connection, listing_id: int) -> int | None:
+    row = conn.execute("SELECT group_id FROM listings WHERE id = ?", (listing_id,)).fetchone()
+    return row["group_id"] if row else None
+
+
+def group_sources(conn: sqlite3.Connection) -> dict[int, list[str]]:
+    """{group_id: sources of its active members} for every group, for the UI."""
+    with _area_write_lock:
+        rows = conn.execute(
+            "SELECT group_id, source FROM listings"
+            " WHERE group_id IS NOT NULL AND removed_at IS NULL ORDER BY id"
+        ).fetchall()
+    result: dict[int, list[str]] = {}
+    for row in rows:
+        result.setdefault(row["group_id"], []).append(row["source"])
+    return result
+
+
 # ---- listings for the UI -----------------------------------------------------------------
 # Read-only queries behind /api/listings. WHERE clauses are assembled from the fixed fragments
 # below and every value is a bound parameter; user input never becomes SQL text.
@@ -305,6 +358,16 @@ _UI_COLUMNS = (
     " l.removed_at, l.group_id,"
     " (SELECT ph.price FROM price_history ph WHERE ph.listing_id = l.id AND ph.price != l.price"
     "  ORDER BY ph.id DESC LIMIT 1) AS previous_price"
+)
+
+
+# A listing is its group's representative when no other active member of the group beats it:
+# exact positions first, then geocoded, then the rest; ties go to the oldest (lowest id).
+_IS_REPRESENTATIVE = (
+    "(l.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM listings m WHERE m.group_id = l.group_id"
+    " AND m.removed_at IS NULL AND m.id != l.id AND"
+    " (CASE m.geo_precision WHEN 'exact' THEN 0 WHEN 'geocoded' THEN 1 ELSE 2 END, m.id) <"
+    " (CASE l.geo_precision WHEN 'exact' THEN 0 WHEN 'geocoded' THEN 1 ELSE 2 END, l.id)))"
 )
 
 
@@ -322,11 +385,18 @@ def list_listings(
     status: str = "all",
     include_removed: bool = False,
     since: str | None = None,
+    group_by: bool = False,
     limit: int = 5000,
 ) -> list[dict[str, Any]]:
     """Listings inside the default area (in_polygon = 1), filtered. `since` is an ISO timestamp
-    in the DB's own format; only listings first seen after it are returned."""
+    in the DB's own format; only listings first seen after it are returned.
+
+    group_by: show one row per duplicate group, its representative (best position precision,
+    then oldest). Filters apply to that representative row only: a group matches when its
+    representative does."""
     where = ["l.in_polygon = 1"]
+    if group_by:
+        where.append(_IS_REPRESENTATIVE)
     params: list[Any] = []
     ranges = (
         ("l.price", price_min, price_max),
