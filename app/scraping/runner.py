@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 # A listing must be missing from this many consecutive successful runs to count as removed.
 MISS_LIMIT = 2
 THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+THUMBNAIL_DEADLINE_S = 20.0  # wall-clock cap per image; a slow trickle must not stall the run
 THUMBNAIL_EXTENSIONS = {
     "image/jpeg": "jpg",
     "image/png": "png",
@@ -139,6 +141,7 @@ def download_thumbnail(
         return None
     if urlsplit(url).scheme != "https":
         return None
+    deadline = time.monotonic() + THUMBNAIL_DEADLINE_S
     try:
         with client.stream("GET", url) as response:
             content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -151,7 +154,7 @@ def download_thumbnail(
             data = bytearray()
             for chunk in response.iter_bytes():
                 data.extend(chunk)
-                if len(data) > THUMBNAIL_MAX_BYTES:
+                if len(data) > THUMBNAIL_MAX_BYTES or time.monotonic() > deadline:
                     return None
     except httpx.HTTPError as exc:
         logger.info("thumbnail download failed source=%s id=%s error=%s", source, source_id, exc)
@@ -204,7 +207,12 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
     thumbnail = existing["thumbnail_path"] if existing is not None else None
     if thumbnail is not None and not (ctx.settings.thumbnails_dir / thumbnail).is_file():
         thumbnail = None  # file vanished (volume wiped): fetch again
-    if thumbnail is None and raw.thumbnail_url:
+    image_hosts = getattr(source, "image_hosts", (source.domain,))
+    if (
+        thumbnail is None
+        and raw.thumbnail_url
+        and any(_on_domain(raw.thumbnail_url, host) for host in image_hosts)
+    ):
         thumbnail = download_thumbnail(
             ctx.http, raw.thumbnail_url, ctx.settings.thumbnails_dir, raw.source, raw.source_id
         )
@@ -226,6 +234,12 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         "thumbnail_path": thumbnail,
         "in_polygon": in_polygon,
     }
+    if existing is not None:
+        # A page that lacks a field this time (price hidden, area not shown) must not erase
+        # what an earlier scrape learned.
+        for key in ("price", "area_m2", "plot_ares", "rooms", "address"):
+            if values[key] is None:
+                values[key] = existing[key]
     event = ListingEvent(0, raw.source, raw.source_id, raw.url, raw.title, raw.type, raw.price_eur)
 
     if existing is None:
@@ -237,13 +251,15 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
 
     event.listing_id = existing["id"]
     old_price = existing["price"]
-    price_differs = raw.price_eur is not None and raw.price_eur != old_price
-    repo.update_listing(ctx.conn, existing["id"], values, raw.price_eur if price_differs else None)
+    price_differs = values["price"] is not None and values["price"] != old_price
+    repo.update_listing(
+        ctx.conn, existing["id"], values, values["price"] if price_differs else None
+    )
     if any(values[k] != existing[k] for k in _TRACKED):
         res.updated += 1
     if price_differs and old_price is not None:
         res.price_changed += 1
-        if raw.price_eur < old_price and in_polygon == 1:
+        if values["price"] < old_price and in_polygon == 1:
             event.old_price = old_price
             ctx.result.price_drops.append(event)
 
@@ -278,11 +294,17 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
                 logger.warning("page cap reached source=%s url=%s", source.name, start_url)
                 complete = False
                 break
+            if not _on_domain(url, source.domain):
+                raise ValueError(f"refusing to fetch off-domain url {url[:200]}")
             page = ctx.fetcher.fetch(source.name, url)
             pages += 1
             listings, next_url = source.parse_list(page.html, page.url)
+            if not listings and next_url:
+                # The site says more pages follow, yet this one is empty: a soft block or
+                # changed markup. Stopping quietly would pass a truncated crawl off as complete.
+                raise SiteBlocked("empty results page although a next page exists")
             fresh = [item for item in listings if item.source_id not in seen]
-            if not fresh:  # empty page, or the site repeated itself: nothing more to learn
+            if not fresh:  # the site repeated itself (or no results): the genuine end
                 break
             for raw in fresh:
                 seen.add(raw.source_id)
@@ -340,15 +362,17 @@ def run_scrape(
     by default they are the real browser, Nominatim geocoder and an httpx client."""
     settings.ensure_dirs()
     conn = connect(settings.db_path)
-    migrate(conn)
-    own_fetcher = fetcher is None
+    result = RunResult(run_id=0, status="failed")  # run_id 0 = create_run never succeeded
     own_http = http_client is None
-    http = http_client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
-    fetcher = fetcher or BrowserFetcher(settings.browser_dir)  # starts Chromium lazily
-    geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
-    run_id = repo.create_run(conn, trigger)
-    result = RunResult(run_id=run_id, status="failed")
+    http = http_client
+    own_fetcher = fetcher is None
     try:
+        migrate(conn)
+        http = http or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
+        fetcher = fetcher or BrowserFetcher(settings.browser_dir)  # starts Chromium lazily
+        geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
+        run_id = repo.create_run(conn, trigger)
+        result.run_id = run_id
         area = repo.get_default_area(conn)
         ring = validate_polygon(json.loads(area["geojson"])) if area is not None else None
         ctx = _Context(settings, conn, fetcher, geocoder, http, ring, result)
@@ -360,15 +384,22 @@ def run_scrape(
         elif "ok" in statuses:
             result.status = "partial"
     finally:
-        # Close what we created; never leave the run row at 'running'.
-        if own_fetcher:
-            fetcher.close()
-        if own_http:
-            http.close()
-        repo.finish_run(conn, run_id, result.status)
-        conn.close()
+        # Each step is independent: a failing close must not skip finish_run or conn.close().
+        try:
+            if own_fetcher and fetcher is not None:
+                fetcher.close()
+        finally:
+            try:
+                if own_http and http is not None:
+                    http.close()
+            finally:
+                try:
+                    if result.run_id:
+                        repo.finish_run(conn, result.run_id, result.status)
+                finally:
+                    conn.close()
     logger.info(
         "run done id=%d status=%s new_in_polygon=%d price_drops=%d",
-        run_id, result.status, len(result.new_in_polygon), len(result.price_drops),
+        result.run_id, result.status, len(result.new_in_polygon), len(result.price_drops),
     )  # fmt: skip
     return result

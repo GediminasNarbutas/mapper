@@ -8,6 +8,7 @@ import pytest
 
 from app.db import repo
 from app.db.connection import connect, migrate
+from app.scraping import runner
 from app.scraping.base import ListingType, RawListing
 from app.scraping.browser import FetchedPage, SiteBlocked
 from app.scraping.runner import RunResult, download_thumbnail, run_scrape
@@ -461,3 +462,107 @@ def test_stale_running_rows_are_closed_at_startup(settings, conn) -> None:
     assert repo.fail_stale_runs(conn) == 1
     run = repo.list_runs(conn, 1)[0]
     assert run["status"] == "failed" and run["sources"][0]["status"] == "failed"
+
+
+# ---- review fixes ---------------------------------------------------------------------------
+
+
+def test_off_domain_thumbnail_is_not_downloaded(settings, conn) -> None:
+    item = raw("1", thumbnail_url="https://evil.example/1.jpg")
+    src = FakeSource(pages={"https://fake.lt/search": ([item], None)})
+    calls: list[str] = []
+    go(settings, [src], http_client=image_client(calls))
+    assert calls == [] and row(conn, "1")["thumbnail_path"] is None
+
+
+def test_thumbnail_from_declared_image_host_is_downloaded(settings, conn) -> None:
+    item = raw("1", thumbnail_url="https://cdn.fake-img.net/1.jpg")
+    src = FakeSource(pages={"https://fake.lt/search": ([item], None)})
+    src.image_hosts = ("fake.lt", "fake-img.net")  # type: ignore[attr-defined]
+    calls: list[str] = []
+    go(settings, [src], http_client=image_client(calls))
+    assert len(calls) == 1
+
+
+def test_off_domain_next_url_is_never_fetched(settings, conn) -> None:
+    src = FakeSource(pages={"https://fake.lt/search": ([raw("1")], "https://evil.example/p2")})
+    fetcher = FakeFetcher()
+    result = go(settings, [src], fetcher=fetcher)
+    assert [u for _, u in fetcher.calls] == ["https://fake.lt/search"]
+    assert result.sources[0].status == "failed"
+
+
+def test_empty_page_with_next_page_is_a_soft_block_and_counts_no_misses(settings, conn) -> None:
+    src = FakeSource(pages={"https://fake.lt/search": ([raw("1"), raw("2")], None)})
+    go(settings, [src])
+    src.pages = {
+        "https://fake.lt/search": ([raw("1")], "https://fake.lt/search?page=2"),
+        "https://fake.lt/search?page=2": ([], "https://fake.lt/search?page=3"),
+    }
+    result = go(settings, [src])
+    assert result.sources[0].status == "blocked"
+    assert result.sources[0].removed == 0
+    assert row(conn, "2")["missed_runs"] == 0
+
+
+def test_repeated_page_at_the_end_still_counts_as_complete(settings, conn) -> None:
+    src = FakeSource(pages={"https://fake.lt/search": ([raw("1"), raw("2")], None)})
+    go(settings, [src])
+    src.pages = {
+        "https://fake.lt/search": ([raw("1")], "https://fake.lt/search?page=2"),
+        "https://fake.lt/search?page=2": ([raw("1")], None),
+    }
+    go(settings, [src])
+    assert row(conn, "2")["missed_runs"] == 1
+
+
+def _unclosed_http() -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(_no_http))
+
+
+def test_close_failures_still_finish_the_run(settings, conn, monkeypatch) -> None:
+    class BadClose(FakeFetcher):
+        def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    monkeypatch.setattr(runner, "BrowserFetcher", lambda *_a, **_k: BadClose())
+    src = FakeSource(pages={"https://fake.lt/search": ([raw("1")], None)})
+    with pytest.raises(RuntimeError, match="close failed"):
+        run_scrape(settings, [src], "manual", geocoder=FakeGeocoder(), http_client=_unclosed_http())
+    assert repo.list_runs(conn, 1)[0]["status"] == "ok"
+
+
+def test_nothing_leaks_when_create_run_fails(settings, monkeypatch) -> None:
+    closed: list[str] = []
+
+    class Tracking(FakeFetcher):
+        def close(self) -> None:
+            closed.append("fetcher")
+
+    def boom(*_args):
+        raise OSError("db full")
+
+    monkeypatch.setattr(runner.repo, "create_run", boom)
+    monkeypatch.setattr(runner, "BrowserFetcher", lambda *_a, **_k: Tracking())
+    with pytest.raises(OSError):
+        run_scrape(settings, [], "manual", geocoder=FakeGeocoder(), http_client=_unclosed_http())
+    assert closed == ["fetcher"]
+
+
+def test_missing_fields_on_rescrape_keep_stored_values(settings, conn) -> None:
+    full = raw("1", price=100_000, rooms=3, plot_ares=5.0, address="Vaivorykštės g., Palanga")
+    src = FakeSource(pages={"https://fake.lt/search": ([full], None)})
+    go(settings, [src])
+    sparse = raw("1", price=None, area_m2=None, rooms=None, plot_ares=None, address=None)
+    src.pages = {"https://fake.lt/search": ([sparse], None)}
+    go(settings, [src])
+    r = row(conn, "1")
+    assert (r["price"], r["area_m2"], r["rooms"], r["plot_ares"]) == (100_000, 50.0, 3, 5.0)
+    assert r["address"] == "Vaivorykštės g., Palanga"
+
+
+def test_thumbnail_download_has_a_total_deadline(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(runner, "THUMBNAIL_DEADLINE_S", -1.0)
+    client = image_client([])
+    assert download_thumbnail(client, "https://x.lt/a", tmp_path, "s", "1") is None
+    assert not list(tmp_path.rglob("*.*"))

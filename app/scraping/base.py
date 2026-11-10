@@ -40,6 +40,11 @@ class Source(Protocol):
         """Listings on one results page, plus the next page URL (None on the last page)."""
         ...
 
+    # Optional. Hosts (each also matches its subdomains) thumbnails may be downloaded from.
+    # Defaults to `domain` only. Scraped image URLs on any other host are ignored.
+    #
+    #     image_hosts: tuple[str, ...]
+
     # Optional. Implement only when list pages lack data the app needs (typically coordinates).
     # The runner checks `hasattr(source, "parse_detail")` and fetches the detail page of a
     # listing only when it has no exact coordinates yet:

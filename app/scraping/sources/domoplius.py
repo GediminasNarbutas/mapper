@@ -29,13 +29,14 @@ import json
 import math
 import re
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
 from app.scraping.base import ListingType, RawListing
 
-BASE = "https://domoplius.lt"
+DOMAIN = "domoplius.lt"
+BASE = f"https://{DOMAIN}"
 SEARCH_PATHS: dict[ListingType, str] = {
     "apartment": "/skelbimai/butai/pardavimas/palanga",
     "house": "/skelbimai/namai-kotedzai-sodai/pardavimas/palanga",
@@ -102,13 +103,19 @@ def _address(title: str, microdistrict: str | None, city: str | None) -> str | N
     return ", ".join(parts) or None
 
 
+def _same_site(url: str) -> bool:
+    """Scraped URLs are untrusted data: accept only https on domoplius.lt (or a subdomain)."""
+    host = urlsplit(url).hostname or ""
+    return urlsplit(url).scheme == "https" and (host == DOMAIN or host.endswith("." + DOMAIN))
+
+
 def _to_listing(item: dict[str, Any]) -> RawListing | None:
     kind = TYPE_MAP.get(str(item.get("type")))
     if kind is None or not item.get("id") or not item.get("url"):
         return None
     area, plot, rooms = _parse_meta(str(item.get("metaInfo") or ""))
     title = str(item.get("title") or "").strip()
-    image = item.get("image")
+    image = urljoin(BASE, str(item["image"])) if item.get("image") else None
     return RawListing(
         source="domoplius",
         source_id=str(item["id"]),
@@ -120,13 +127,14 @@ def _to_listing(item: dict[str, Any]) -> RawListing | None:
         plot_ares=plot,
         rooms=rooms,
         address=_address(title, item.get("microdistrict"), item.get("city")),
-        thumbnail_url=urljoin(BASE, image) if image else None,
+        thumbnail_url=image if image and _same_site(image) else None,
     )
 
 
 class Domoplius:
     name = "domoplius"
-    domain = "domoplius.lt"
+    domain = DOMAIN
+    image_hosts = (DOMAIN,)  # listing images are served from /storage/ on the main domain
 
     def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
         return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
@@ -137,7 +145,10 @@ class Domoplius:
         paging = props.get("pagination") or {}
         next_url = None
         if paging.get("current_page", 1) < paging.get("last_page", 1):
-            next_url = f"{paging['base_url']}?page={int(paging['current_page']) + 1}"
+            # Built from the page we are on, never from the page's own data: robots.txt only
+            # allows the clean path plus ?page=N.
+            path = urlsplit(page_url).path
+            next_url = f"{BASE}{path}?page={int(paging['current_page']) + 1}"
         return listings, next_url
 
     def parse_detail(self, html: str, listing: RawListing) -> RawListing:

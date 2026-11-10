@@ -159,3 +159,37 @@ def test_settlement_centroids_match_declined_names(text, expected_lat_range) -> 
 
 def test_unknown_settlement_has_no_centroid() -> None:
     assert settlement_centroid("Vilnius", None) is None
+
+
+@pytest.mark.parametrize("body", [[{"lat": "55.97"}], {"error": "x"}, [{"lat": None, "lon": 1}]])
+def test_malformed_json_shape_is_not_cached_and_falls_back(conn, body) -> None:
+    g = geocoder(conn, Nominatim([body]))
+    result = g.resolve(listing(address="A g., Palanga"))
+    assert result is not None and result[2] == "approx"
+    assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0
+
+
+def test_non_json_body_is_not_cached(conn) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"<html>oops</html>")
+
+    g = geocoder(conn, handler)
+    result = g.resolve(listing(address="A g., Palanga"))
+    assert result is not None and result[2] == "approx"
+    assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0
+
+
+def test_429_stops_nominatim_for_the_rest_of_the_run(conn) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(429)
+
+    g = geocoder(conn, handler)
+    first = g.resolve(listing(address="A g., Palanga"))
+    second = g.resolve(listing(address="B g., Palanga"))
+    assert first is not None and first[2] == "approx"
+    assert second is not None and second[2] == "approx"
+    assert len(requests) == 1
+    assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0

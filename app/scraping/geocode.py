@@ -65,6 +65,7 @@ class Geocoder:
         self._sleep = sleep
         self._last_request: float | None = None
         self._lock = threading.Lock()
+        self._rate_limited = False  # set by an HTTP 429: no more Nominatim calls this run
 
     def resolve(self, listing: RawListing) -> tuple[float, float, str] | None:
         """(lat, lon, precision) or None when nothing is known."""
@@ -86,11 +87,26 @@ class Geocoder:
         ).fetchone()
         if row is not None:  # a cached miss has NULL lat/lon and must not be retried
             return None if row["lat"] is None else (row["lat"], row["lon"])
+        if self._rate_limited:
+            return None
         try:
             point = self._request(query)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                self._rate_limited = True
+                logger.warning("nominatim rate limited, using centroids for the rest of the run")
+            else:
+                logger.warning(
+                    "nominatim failed query=%r status=%s", query, exc.response.status_code
+                )
+            return None
         except httpx.HTTPError as exc:
             # Transient failure: do not cache, so the next run tries again.
             logger.warning("nominatim failed query=%r error=%s", query, type(exc).__name__)
+            return None
+        except (ValueError, KeyError, TypeError) as exc:
+            # Bad JSON or unexpected shape: not a real "no result", so do not cache it either.
+            logger.warning("nominatim bad response query=%r error=%s", query, type(exc).__name__)
             return None
         with self.conn:
             self.conn.execute(

@@ -142,3 +142,38 @@ def test_page_without_data_raises_so_the_run_is_marked_failed() -> None:
 )
 def test_parse_meta(meta: str, expected: tuple) -> None:
     assert _parse_meta(meta) == expected
+
+
+def _page(properties: list[dict], pagination: dict) -> str:
+    import html as html_lib
+    import json
+
+    data = json.dumps({"props": {"properties": properties, "pagination": pagination}})
+    return f'<div id="app" data-page="{html_lib.escape(data)}"></div>'
+
+
+def test_off_domain_thumbnail_is_dropped_and_relative_one_kept() -> None:
+    item = {"id": 1, "url": "/skelbimai/x-1.html", "type": "flats", "title": "T, g."}
+    page = _page(
+        [
+            {**item, "image": "https://evil.example/a.jpg"},
+            {**item, "id": 2, "image": "//evil.example/a.jpg"},
+            {**item, "id": 3, "image": "/storage/a.jpg"},
+        ],
+        {},
+    )
+    listings, _ = SOURCE.parse_list(page, LIST_URL)
+    assert [i.thumbnail_url for i in listings] == [
+        None,
+        None,
+        "https://domoplius.lt/storage/a.jpg",
+    ]
+
+
+def test_next_url_is_built_from_current_path_not_from_page_data() -> None:
+    pagination = {"current_page": 1, "last_page": 3, "base_url": "https://evil.example/x"}
+    _, next_url = SOURCE.parse_list(_page([], pagination), LIST_URL)
+    assert next_url == LIST_URL + "?page=2"
+    pagination["current_page"] = 2
+    _, next_url = SOURCE.parse_list(_page([], pagination), LIST_URL + "?page=2")
+    assert next_url == LIST_URL + "?page=3"
