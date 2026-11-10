@@ -25,15 +25,23 @@ class RawListing:
     lat: float | None = None
     lon: float | None = None
     thumbnail_url: str | None = None
+    # Region key (app.core.regions). Set by the runner from the search that found the listing,
+    # or derived from the address/coordinates for region-agnostic sources. Parsers leave it None.
+    region: str | None = None
 
 
 class Source(Protocol):
     name: str  # short id used in the DB and settings, e.g. "domoplius"
     domain: str  # e.g. "domoplius.lt"; listing URLs must be on it
+    regions: frozenset[str]  # region keys the source can search; others get no URLs
+    # Optional `region_agnostic: bool = True` marks a source that crawls one national catalogue
+    # without a city filter (ntpulsas). The runner then crawls it ONCE per run (search_urls gets
+    # region=None) and assigns each listing's region from its address/coordinates.
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
-        """First results page per requested type, scoped to Palanga municipality where the
-        site's own filters allow it. Types the site cannot serve are skipped."""
+    def search_urls(self, types: tuple[ListingType, ...], region: str | None) -> list[str]:
+        """First results page per requested type, scoped to the region's city where the site's
+        own filters allow it. Types the site cannot serve are skipped; a region the source does
+        not cover gives []. Only robots.txt-allowed URL forms may ever be returned."""
         ...
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:

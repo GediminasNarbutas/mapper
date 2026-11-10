@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import area, captcha, health, listings, runs
+from app.api import area, captcha, health, listings, regions, runs
 from app.core.geo import ring_to_geojson, validate_polygon
 from app.db import repo
 from app.db.connection import connect, migrate
@@ -26,8 +26,9 @@ SEED_AREA = Path(__file__).parents[1] / "seed" / "default_area.geojson"
 
 
 def seed_default_area(conn: sqlite3.Connection) -> None:
-    """First start only: store the bundled polygon as the default area."""
-    if repo.count_areas(conn) > 0:
+    """First start only: store the bundled Palanga polygon as its default area. Other regions
+    get theirs on first access (see app/api/regions.py ensure_area)."""
+    if repo.count_areas(conn, "palanga") > 0:
         return
     geojson = json.loads(SEED_AREA.read_text(encoding="utf-8"))
     ring = validate_polygon(geojson)  # a broken seed file should fail loudly at startup
@@ -77,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_security(app, settings)
     app.include_router(health.router)
     app.include_router(area.router)
+    app.include_router(regions.router)
     app.include_router(runs.router)
     app.include_router(listings.router)
     app.include_router(captcha.router)

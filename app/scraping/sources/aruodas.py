@@ -4,6 +4,8 @@ robots.txt (fetched 2026-11-10), `User-agent: *`: disallows `/blogas-skelbimas/`
 `/dalintis-skelbimu/`, `/sklypai-mieste/`, `/sklypai-kaime/`, `/u/` and `/m/`. We use only the
 municipality landing pages and their pagination, plus detail pages; never a query string:
     /butai/palangoje/   /namai/palangoje/   /sklypai/palangoje/   (page N: /puslapis/N/)
+Other regions use their locative slug (`CITY_SLUGS`, e.g. /butai/kaune/); these are DERIVED and
+unverified because the site cannot be loaded headless.
 "palangoje" covers Palanga, Šventoji, Monciškės, Kunigiškės and Vanagupė; each card names its
 settlement. 25 ads per page; at the time of writing about 22 pages of apartments, 10 of houses and
 5 of land (SCRAPE_MAX_PAGES caps this).
@@ -44,25 +46,33 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from app.core.regions import REGIONS, in_any_box
 from app.core.urls import is_https_on_domain
 from app.scraping.base import ListingType, RawListing
 
 DOMAIN = "aruodas.lt"
 BASE = f"https://www.{DOMAIN}"
-SEARCH_PATHS: dict[ListingType, str] = {
-    "apartment": "/butai/palangoje/",
-    "house": "/namai/palangoje/",
-    "land": "/sklypai/palangoje/",
+CATEGORY_SLUGS: dict[ListingType, str] = {"apartment": "butai", "house": "namai", "land": "sklypai"}
+# Locative municipality slugs, DERIVED (not verified live: the site blocks headless loads). They
+# follow the pattern of the known "palangoje" and of the identical locatives kampas.lt links
+# (kaune, vilniuje, klaipedoje, siauliuose, panevezyje, neringoje).
+CITY_SLUGS: dict[str, str] = {
+    "palanga": "palangoje",
+    "neringa": "neringoje",
+    "vilnius": "vilniuje",
+    "kaunas": "kaune",
+    "klaipeda": "klaipedoje",
+    "siauliai": "siauliuose",
+    "panevezys": "panevezyje",
 }
+_REGION_OF_SLUG = {slug: region for region, slug in CITY_SLUGS.items()}
 IMAGE_HOSTS = ("aruodas-img.dgn.lt",)
 
 _KIND_OF_SLUG: dict[str, ListingType] = {"butai": "apartment", "namai": "house", "sklypai": "land"}
-_LIST_PATH = re.compile(r"^/(butai|namai|sklypai)/palangoje/(?:puslapis/(\d+)/)?$")
+_LIST_PATH = re.compile(r"^/(butai|namai|sklypai)/([a-z]+)/(?:puslapis/(\d+)/)?$")
 _AD_PATH = re.compile(r"^/(?:[a-z0-9-]+-)?(\d+-\d+)/$")  # "/butai-...-1-3346517/" or "/1-3346517/"
 _NUMBER = re.compile(r"\d[\d ]*(?:[.,]\d+)?")
 _DADDR = re.compile(r"daddr=\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?")
-# Palanga area box (incl. Šventoji and Būtingė); a position outside it is not trusted.
-_LAT_RANGE, _LON_RANGE = (55.80, 56.10), (20.95, 21.25)
 
 
 def _number(text: str) -> float | None:
@@ -84,11 +94,12 @@ def _ares(text: str) -> float | None:
     return round(value * 100, 4) if re.search(r"\bha\b", text.lower()) else value
 
 
-def _page_kind_and_number(page_url: str) -> tuple[ListingType, int]:
+def _page_kind_and_number(page_url: str) -> tuple[ListingType, str, int]:
+    """(type, region key, page number) of one of our own list URLs."""
     match = _LIST_PATH.match(urlsplit(page_url).path)
-    if match is None:
-        raise ValueError(f"not an aruodas.lt Palanga list url: {page_url[:200]}")
-    return _KIND_OF_SLUG[match.group(1)], int(match.group(2) or 1)
+    if match is None or match.group(2) not in _REGION_OF_SLUG:
+        raise ValueError(f"not an aruodas.lt region list url: {page_url[:200]}")
+    return _KIND_OF_SLUG[match.group(1)], _REGION_OF_SLUG[match.group(2)], int(match.group(3) or 1)
 
 
 def _ad_of(href: str) -> tuple[str, str] | None:
@@ -102,10 +113,10 @@ def _ad_of(href: str) -> tuple[str, str] | None:
     return match.group(1), f"{BASE}{parts.path}"
 
 
-def _address(card: Tag) -> str | None:
+def _address(card: Tag, town: str) -> str | None:
     """Card header "Palanga / S. Daukanto g." -> "S. Daukanto g., Palanga" (street first, with
-    Palanga as the town geocoders know); "Šventoji / Mokyklos g." -> "Mokyklos g., Šventoji,
-    Palanga"."""
+    the region's town as the name geocoders know); "Šventoji / Mokyklos g." -> "Mokyklos g.,
+    Šventoji, Palanga"."""
     link = card.select_one(".list-adress-v2 a")
     if link is None:
         return None
@@ -114,7 +125,7 @@ def _address(card: Tag) -> str | None:
     if not parts:
         return None
     settlement, street = parts[0], ", ".join(parts[1:])
-    return ", ".join(dict.fromkeys(p for p in (street, settlement, "Palanga") if p))
+    return ", ".join(dict.fromkeys(p for p in (street, settlement, town) if p))
 
 
 def _thumbnail(img: Tag | None) -> str | None:
@@ -135,7 +146,7 @@ def _price(tag: Tag | None) -> int | None:
     return int(value) if value is not None else None
 
 
-def _main_listing(row: Tag, kind: ListingType) -> RawListing | None:
+def _main_listing(row: Tag, kind: ListingType, town: str) -> RawListing | None:
     link = row.select_one(".list-adress-v2 a[href]") or row.select_one(".list-photo-v2 a[href]")
     ad = _ad_of(str(link["href"])) if link else None
     if ad is None or not ad[1]:
@@ -157,7 +168,7 @@ def _main_listing(row: Tag, kind: ListingType) -> RawListing | None:
         plot = _ares(values.get("list-AreaOverall-v2", ""))
         area = None
     img = row.select_one(".list-photo-v2 img")
-    address = _address(row)
+    address = _address(row, town)
     alt = str(img.get("alt")) if img is not None and img.get("alt") else ""
     return RawListing(
         source="aruodas",
@@ -204,7 +215,7 @@ def _project_flat(tr: Tag, kind: ListingType, parent: RawListing) -> RawListing 
     )
 
 
-def _next_url(soup: BeautifulSoup, kind: ListingType, current: int) -> str | None:
+def _next_url(soup: BeautifulSoup, kind: ListingType, region: str, current: int) -> str | None:
     """The link to page `current + 1` of the same category (robots.txt: no query strings).
 
     Found by where a pagination link points, not by its text: the "»" arrow, a numbered
@@ -218,9 +229,10 @@ def _next_url(soup: BeautifulSoup, kind: ListingType, current: int) -> str | Non
             is_https_on_domain(target, DOMAIN)
             and match
             and _KIND_OF_SLUG[match.group(1)] == kind
-            and int(match.group(2) or 1) == current + 1
+            and _REGION_OF_SLUG.get(match.group(2)) == region
+            and int(match.group(3) or 1) == current + 1
         ):
-            return f"{BASE}/{match.group(1)}/palangoje/puslapis/{current + 1}/"
+            return f"{BASE}/{match.group(1)}/{match.group(2)}/puslapis/{current + 1}/"
     return None
 
 
@@ -228,20 +240,27 @@ class Aruodas:
     name = "aruodas"
     domain = DOMAIN
     image_hosts = IMAGE_HOSTS  # the portal's own image CDN (shared with skelbiu.lt)
+    regions = frozenset(CITY_SLUGS)
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
-        return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
+    def search_urls(
+        self, types: tuple[ListingType, ...], region: str | None = "palanga"
+    ) -> list[str]:
+        slug = CITY_SLUGS.get(region or "")
+        if slug is None:
+            return []
+        return [f"{BASE}/{CATEGORY_SLUGS[t]}/{slug}/" for t in types if t in CATEGORY_SLUGS]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
-        kind, current = _page_kind_and_number(page_url)
+        kind, region, current = _page_kind_and_number(page_url)
+        town = REGIONS[region].town
         if soup.select_one(".list-search-v2") is None:
             raise ValueError("aruodas.lt page has no results list (markup changed or blocked)")
         listings: dict[str, RawListing] = {}
         raw = 0
         for row in soup.select("div.list-row-v2"):
             raw += 1
-            main = _main_listing(row, kind)
+            main = _main_listing(row, kind, town)
             if main is not None:
                 listings.setdefault(main.source_id, main)
             for tr in row.select("tr[id^=objectRow]"):
@@ -249,7 +268,7 @@ class Aruodas:
                 flat = _project_flat(tr, kind, main) if main is not None else None
                 if flat is not None:
                     listings.setdefault(flat.source_id, flat)
-        return list(listings.values()), _next_url(soup, kind, current), raw
+        return list(listings.values()), _next_url(soup, kind, region, current), raw
 
     def parse_detail(self, html: str, listing: RawListing) -> RawListing:
         """Add the coordinates from the "directions" link (`daddr=(lat, lon)`)."""
@@ -259,7 +278,7 @@ class Aruodas:
         if match is None:
             return listing
         lat, lon = float(match.group(1)), float(match.group(2))
-        if not (_LAT_RANGE[0] <= lat <= _LAT_RANGE[1] and _LON_RANGE[0] <= lon <= _LON_RANGE[1]):
+        if not in_any_box(lat, lon):  # outside every region: not trusted
             return listing
         return dataclasses.replace(listing, lat=lat, lon=lon)
 

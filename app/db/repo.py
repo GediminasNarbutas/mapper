@@ -24,48 +24,81 @@ def now() -> str:
 # which keeps the history append-only: "latest saved = default" always holds.
 
 
-def get_default_area(conn: sqlite3.Connection) -> sqlite3.Row | None:
+def get_default_area(conn: sqlite3.Connection, region: str = "palanga") -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT id, geojson, created_at FROM areas WHERE is_default = 1 ORDER BY id DESC LIMIT 1"
+        "SELECT id, geojson, created_at FROM areas WHERE is_default = 1 AND region = ?"
+        " ORDER BY id DESC LIMIT 1",
+        (region,),
     ).fetchone()
 
 
-def get_area(conn: sqlite3.Connection, area_id: int) -> sqlite3.Row | None:
+def get_area(
+    conn: sqlite3.Connection, area_id: int, region: str | None = None
+) -> sqlite3.Row | None:
+    """One area version; with `region` only if it belongs to that region."""
+    if region is None:
+        return conn.execute(
+            "SELECT id, geojson, created_at FROM areas WHERE id = ?", (area_id,)
+        ).fetchone()
     return conn.execute(
-        "SELECT id, geojson, created_at FROM areas WHERE id = ?", (area_id,)
+        "SELECT id, geojson, created_at FROM areas WHERE id = ? AND region = ?",
+        (area_id, region),
     ).fetchone()
 
 
-def count_areas(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) FROM areas").fetchone()[0]
+def count_areas(conn: sqlite3.Connection, region: str | None = None) -> int:
+    if region is None:
+        return conn.execute("SELECT COUNT(*) FROM areas").fetchone()[0]
+    return conn.execute("SELECT COUNT(*) FROM areas WHERE region = ?", (region,)).fetchone()[0]
 
 
-def insert_default_area(conn: sqlite3.Connection, geojson: str) -> int:
-    """Insert a new version and make it the only default, in one transaction."""
+def insert_default_area(conn: sqlite3.Connection, geojson: str, region: str = "palanga") -> int:
+    """Insert a new version and make it the region's only default, in one transaction."""
     # The app shares one connection across threadpool workers; `with conn` is per-connection,
     # so two concurrent saves could interleave and both end up default. Serialize them.
     with _area_write_lock, conn:  # commits on success, rolls back on error
-        return _insert_default_area(conn, geojson)
+        return _insert_default_area(conn, geojson, region)
 
 
-def _insert_default_area(conn: sqlite3.Connection, geojson: str) -> int:
-    conn.execute("UPDATE areas SET is_default = 0 WHERE is_default = 1")
+def _insert_default_area(conn: sqlite3.Connection, geojson: str, region: str) -> int:
+    conn.execute("UPDATE areas SET is_default = 0 WHERE is_default = 1 AND region = ?", (region,))
     cur = conn.execute(
-        "INSERT INTO areas (geojson, is_default, created_at) VALUES (?, 1, ?)",
-        (geojson, _now()),
+        "INSERT INTO areas (geojson, is_default, created_at, region) VALUES (?, 1, ?, ?)",
+        (geojson, _now(), region),
     )
     return int(cur.lastrowid)  # set after INSERT
 
 
-def save_default_area(
-    conn: sqlite3.Connection, geojson: str, ring: list[tuple[float, float]]
-) -> sqlite3.Row:
-    """Insert a new default area, refresh listings.in_polygon for it, and return the new row.
-    All of it under one lock: the shared connection must not be used by two threads in the
-    middle of this sequence (concurrent saves otherwise lost the row they had just inserted)."""
+def ensure_region_area(conn: sqlite3.Connection, region: str, seed_geojson: str) -> None:
+    """Create the region's first area from its seed file on first access (no-op afterwards)."""
     with _area_write_lock, conn:
-        area_id = _insert_default_area(conn, geojson)
-        _recompute_in_polygon(conn, ring)
+        if conn.execute("SELECT 1 FROM areas WHERE region = ? LIMIT 1", (region,)).fetchone():
+            return
+        _insert_default_area(conn, seed_geojson, region)
+
+
+def ensure_seed_area(conn: sqlite3.Connection, region: str) -> None:
+    """ensure_region_area with the region's bundled draft polygon as the seed."""
+    from app.core.geo import ring_to_geojson, validate_polygon
+    from app.core.regions import default_polygon
+
+    seed = json.dumps(ring_to_geojson(validate_polygon(default_polygon(region))))
+    ensure_region_area(conn, region, seed)
+
+
+def save_default_area(
+    conn: sqlite3.Connection,
+    geojson: str,
+    ring: list[tuple[float, float]],
+    region: str = "palanga",
+) -> sqlite3.Row:
+    """Insert a new default area for `region`, refresh that region's listings.in_polygon, and
+    return the new row. All of it under one lock: the shared connection must not be used by two
+    threads in the middle of this sequence (concurrent saves otherwise lost the row they had just
+    inserted)."""
+    with _area_write_lock, conn:
+        area_id = _insert_default_area(conn, geojson, region)
+        _recompute_in_polygon(conn, ring, region)
         row = conn.execute(
             "SELECT id, geojson, created_at FROM areas WHERE id = ?", (area_id,)
         ).fetchone()
@@ -74,11 +107,12 @@ def save_default_area(
     return row
 
 
-def list_area_history(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def list_area_history(conn: sqlite3.Connection, region: str = "palanga") -> list[dict[str, Any]]:
     """Newest first. vertex_count excludes the closing point."""
     history = []
     for row in conn.execute(
-        "SELECT id, geojson, is_default, created_at FROM areas ORDER BY id DESC"
+        "SELECT id, geojson, is_default, created_at FROM areas WHERE region = ? ORDER BY id DESC",
+        (region,),
     ):
         ring = json.loads(row["geojson"])["coordinates"][0]
         history.append(
@@ -90,6 +124,94 @@ def list_area_history(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             }
         )
     return history
+
+
+# ---- regions -----------------------------------------------------------------------------
+# `regions` holds only the activation state; names, centres and seeds live in app.core.regions.
+
+
+def active_regions(conn: sqlite3.Connection) -> list[str]:
+    """Active region keys in registry order (the scrape order)."""
+    from app.core.regions import REGION_KEYS
+
+    with _area_write_lock:
+        rows = conn.execute("SELECT key FROM regions WHERE active = 1").fetchall()
+    active = {r["key"] for r in rows}
+    return [k for k in REGION_KEYS if k in active]
+
+
+def region_states(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """{key: {active, activated_at, has_area, listing_count}} for every region with any state."""
+    with _area_write_lock:
+        states: dict[str, dict[str, Any]] = {}
+        for row in conn.execute("SELECT key, active, activated_at FROM regions"):
+            states[row["key"]] = {
+                "active": bool(row["active"]),
+                "activated_at": row["activated_at"],
+            }
+        has_area = {r["region"] for r in conn.execute("SELECT DISTINCT region FROM areas")}
+        counts = {
+            r["region"]: r["n"]
+            for r in conn.execute(
+                "SELECT region, COUNT(*) AS n FROM listings"
+                " WHERE in_polygon = 1 AND removed_at IS NULL AND region IS NOT NULL"
+                " GROUP BY region"
+            )
+        }
+    for key in set(states) | has_area | set(counts):
+        state = states.setdefault(key, {"active": False, "activated_at": None})
+        state["has_area"] = key in has_area
+        state["listing_count"] = counts.get(key, 0)
+    return states
+
+
+def set_region_active(conn: sqlite3.Connection, region: str, active: bool) -> bool:
+    """Switch a region on/off. Returns False (and changes nothing) when it would leave no active
+    region. Activating stamps activated_at once."""
+    with _area_write_lock, conn:
+        if not active:
+            others = conn.execute(
+                "SELECT COUNT(*) FROM regions WHERE active = 1 AND key != ?", (region,)
+            ).fetchone()[0]
+            if others == 0:
+                return False
+        conn.execute("INSERT OR IGNORE INTO regions (key, active) VALUES (?, 0)", (region,))
+        conn.execute(
+            "UPDATE regions SET active = ?,"
+            " activated_at = CASE WHEN ? = 1 AND activated_at IS NULL THEN ? ELSE activated_at END"
+            " WHERE key = ?",
+            (int(active), int(active), _now(), region),
+        )
+    return True
+
+
+def activate_if_new(conn: sqlite3.Connection, region: str) -> bool:
+    """First selection of a region activates it. Returns True when it just became active (never
+    for a region that was activated before, even if it was switched off on purpose since)."""
+    with _area_write_lock, conn:
+        row = conn.execute("SELECT activated_at FROM regions WHERE key = ?", (region,)).fetchone()
+        if row is not None and row["activated_at"] is not None:
+            return False
+        conn.execute(
+            "INSERT INTO regions (key, active, activated_at) VALUES (?, 1, ?)"
+            " ON CONFLICT(key) DO UPDATE SET active = 1, activated_at = excluded.activated_at",
+            (region, _now()),
+        )
+    return True
+
+
+def get_selected_region(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT value FROM app_state WHERE key = 'selected_region'").fetchone()
+    return row["value"] if row and row["value"] else "palanga"
+
+
+def set_selected_region(conn: sqlite3.Connection, region: str) -> None:
+    with _area_write_lock, conn:
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES ('selected_region', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (region,),
+        )
 
 
 # ---- scraping runs -----------------------------------------------------------------------
@@ -128,12 +250,14 @@ def fail_stale_runs(conn: sqlite3.Connection) -> int:
     return cur.rowcount
 
 
-def create_run_source(conn: sqlite3.Connection, run_id: int, source: str) -> int:
+def create_run_source(
+    conn: sqlite3.Connection, run_id: int, source: str, region: str | None = None
+) -> int:
     with conn:
         cur = conn.execute(
-            "INSERT INTO run_sources (run_id, source, status, started_at)"
-            " VALUES (?, ?, 'running', ?)",
-            (run_id, source, _now()),
+            "INSERT INTO run_sources (run_id, source, status, started_at, region)"
+            " VALUES (?, ?, 'running', ?, ?)",
+            (run_id, source, _now(), region),
         )
     return int(cur.lastrowid)
 
@@ -170,17 +294,31 @@ def finish_run_source(
         )
 
 
-def list_runs(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
-    """Newest first, each with its per-source rows."""
-    runs = conn.execute(
-        "SELECT id, started_at, finished_at, status, trigger FROM runs ORDER BY id DESC LIMIT ?",
-        (limit,),
-    ).fetchall()
+def list_runs(
+    conn: sqlite3.Connection, limit: int, region: str | None = None
+) -> list[dict[str, Any]]:
+    """Newest first, each with its per-source rows. With `region`, only runs that scraped it
+    (a run row for that region exists); their rows of other regions are still included, the
+    caller picks what to show."""
+    if region is None:
+        runs = conn.execute(
+            "SELECT id, started_at, finished_at, status, trigger FROM runs"
+            " ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    else:
+        runs = conn.execute(
+            "SELECT id, started_at, finished_at, status, trigger FROM runs"
+            " WHERE id IN (SELECT run_id FROM run_sources WHERE region = ?)"
+            " ORDER BY id DESC LIMIT ?",
+            (region, limit),
+        ).fetchall()
     result = []
     for run in runs:
         sources = conn.execute(
-            "SELECT source, status, found, new_count, updated, price_changed, removed, blocked,"
-            " error, started_at, finished_at FROM run_sources WHERE run_id = ? ORDER BY id",
+            "SELECT source, region, status, found, new_count, updated, price_changed, removed,"
+            " blocked, error, started_at, finished_at FROM run_sources WHERE run_id = ?"
+            " ORDER BY id",
             (run["id"],),
         ).fetchall()
         result.append({**dict(run), "sources": [dict(s) for s in sources]})
@@ -192,7 +330,7 @@ def list_runs(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
 LISTING_COLUMNS = (
     "id, source, source_id, url, title, type, price, area_m2, plot_ares, rooms, address,"
     " lat, lon, geo_precision, thumbnail_path, first_seen, last_seen, removed_at,"
-    " missed_runs, in_polygon, detail_fetched_at"
+    " missed_runs, in_polygon, detail_fetched_at, region"
 )
 
 
@@ -210,10 +348,11 @@ def insert_listing(conn: sqlite3.Connection, values: dict[str, Any]) -> int:
         cur = conn.execute(
             "INSERT INTO listings (source, source_id, url, title, type, price, area_m2,"
             " plot_ares, rooms, address, lat, lon, geo_precision, thumbnail_path, in_polygon,"
-            " detail_fetched_at, first_seen, last_seen) VALUES (:source, :source_id, :url,"
-            " :title, :type, :price, :area_m2, :plot_ares, :rooms, :address, :lat, :lon,"
-            " :geo_precision, :thumbnail_path, :in_polygon, :detail_fetched_at, :now, :now)",
-            {"detail_fetched_at": None, **values, "now": now},
+            " detail_fetched_at, region, first_seen, last_seen) VALUES (:source, :source_id,"
+            " :url, :title, :type, :price, :area_m2, :plot_ares, :rooms, :address, :lat, :lon,"
+            " :geo_precision, :thumbnail_path, :in_polygon, :detail_fetched_at, :region,"
+            " :now, :now)",
+            {"detail_fetched_at": None, "region": "palanga", **values, "now": now},
         )
         listing_id = int(cur.lastrowid)
         if values["price"] is not None:
@@ -236,9 +375,15 @@ def update_listing(
             " area_m2 = :area_m2, plot_ares = :plot_ares, rooms = :rooms, address = :address,"
             " lat = :lat, lon = :lon, geo_precision = :geo_precision,"
             " thumbnail_path = :thumbnail_path, in_polygon = :in_polygon,"
-            " detail_fetched_at = :detail_fetched_at, last_seen = :now,"
+            " detail_fetched_at = :detail_fetched_at, region = :region, last_seen = :now,"
             " missed_runs = 0, removed_at = NULL WHERE id = :id",
-            {"detail_fetched_at": None, **values, "now": now, "id": listing_id},
+            {
+                "detail_fetched_at": None,
+                "region": "palanga",
+                **values,
+                "now": now,
+                "id": listing_id,
+            },
         )
         if new_price is not None:
             conn.execute(
@@ -247,15 +392,30 @@ def update_listing(
             )
 
 
-def register_misses(conn: sqlite3.Connection, source: str, seen_ids: set[str], limit: int) -> int:
+def register_misses(
+    conn: sqlite3.Connection,
+    source: str,
+    seen_ids: set[str],
+    limit: int,
+    region: str | None = None,
+) -> int:
     """After a SUCCESSFUL, complete run of `source`: bump the miss counter of every listing
-    not seen; at `limit` consecutive misses set removed_at. Returns how many were newly removed."""
+    not seen; at `limit` consecutive misses set removed_at. Returns how many were newly removed.
+    With `region` only that region's listings are judged: a region that was not scraped (or not
+    in this search) proves nothing about the others. None = region-agnostic source: all rows."""
     removed = 0
     with conn:
-        rows = conn.execute(
-            "SELECT id, source_id, missed_runs, removed_at FROM listings WHERE source = ?",
-            (source,),
-        ).fetchall()
+        if region is None:
+            rows = conn.execute(
+                "SELECT id, source_id, missed_runs, removed_at FROM listings WHERE source = ?",
+                (source,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, source_id, missed_runs, removed_at FROM listings"
+                " WHERE source = ? AND region = ?",
+                (source, region),
+            ).fetchall()
         for row in rows:
             if row["source_id"] in seen_ids:
                 continue
@@ -273,17 +433,24 @@ def register_misses(conn: sqlite3.Connection, source: str, seen_ids: set[str], l
     return removed
 
 
-def recompute_in_polygon(conn: sqlite3.Connection, ring: list[tuple[float, float]]) -> int:
-    """Rebuild listings.in_polygon for all rows against `ring`. Call after the area changes."""
+def recompute_in_polygon(
+    conn: sqlite3.Connection, ring: list[tuple[float, float]], region: str = "palanga"
+) -> int:
+    """Rebuild listings.in_polygon for the rows of `region` against `ring`. Call after that
+    region's area changes; other regions are untouched."""
     with _area_write_lock, conn:
-        return _recompute_in_polygon(conn, ring)
+        return _recompute_in_polygon(conn, ring, region)
 
 
-def _recompute_in_polygon(conn: sqlite3.Connection, ring: list[tuple[float, float]]) -> int:
+def _recompute_in_polygon(
+    conn: sqlite3.Connection, ring: list[tuple[float, float]], region: str
+) -> int:
     from app.core.geo import point_in_polygon  # local import keeps repo importable standalone
 
     changed = 0
-    for row in conn.execute("SELECT id, lat, lon, in_polygon FROM listings").fetchall():
+    for row in conn.execute(
+        "SELECT id, lat, lon, in_polygon FROM listings WHERE region = ?", (region,)
+    ).fetchall():
         if row["lat"] is None or row["lon"] is None:
             continue
         inside = int(point_in_polygon(row["lon"], row["lat"], ring))
@@ -301,9 +468,17 @@ def recompute_groups(conn: sqlite3.Connection) -> int:
 
     rows = conn.execute(
         "SELECT id, source, type, price, area_m2, plot_ares, address, lat, lon, geo_precision,"
-        " group_id FROM listings WHERE removed_at IS NULL"
+        " group_id, region FROM listings WHERE removed_at IS NULL"
     ).fetchall()
-    groups = group_listings(rows)
+    # Duplicates are only looked for within one region: the same flat cannot be in two cities,
+    # and the same street name in Kaunas and Vilnius must never merge.
+    by_region: dict[str | None, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_region.setdefault(row["region"], []).append(row)
+    groups: dict[int, int] = {}
+    for region, members in by_region.items():
+        if region is not None:  # unplaced listings are never shown, so never grouped
+            groups.update(group_listings(members))
     changed = 0
     with conn:
         for row in rows:
@@ -364,7 +539,7 @@ _IGNORED_SQL = (
 _UI_COLUMNS = (
     "l.id, l.source, l.url, l.title, l.type, l.price, l.area_m2, l.plot_ares, l.rooms,"  # noqa: S608 - constant fragments only
     " l.address, l.lat, l.lon, l.geo_precision, l.thumbnail_path, l.first_seen, l.last_seen,"
-    " l.removed_at, l.group_id,"
+    " l.removed_at, l.group_id, l.region,"
     " " + _IGNORED_SQL + " AS price_alerts_ignored,"
     " (SELECT ph.price FROM price_history ph WHERE ph.listing_id = l.id AND ph.price != l.price"
     "  ORDER BY ph.id DESC LIMIT 1) AS previous_price"
@@ -399,9 +574,11 @@ def list_listings(
     since: str | None = None,
     group_by: bool = False,
     limit: int = 5000,
+    region: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Listings inside the default area (in_polygon = 1), filtered. `since` is an ISO timestamp
-    in the DB's own format; only listings first seen after it are returned.
+    """Listings of `region` (None = any) inside its default area (in_polygon = 1), filtered.
+    `since` is an ISO timestamp in the DB's own format; only listings first seen after it are
+    returned.
 
     group_by: show one row per duplicate group, its representative: among the active members
     inside the area, the best position precision, then the oldest. A group is visible when any
@@ -411,9 +588,12 @@ def list_listings(
     Every row carries group_size and group_sources (the sources of ALL active members of its
     group, outside the area too), read under the same lock as the rows themselves."""
     where = ["l.in_polygon = 1"]
+    params: list[Any] = []
+    if region is not None:
+        where.append("l.region = ?")
+        params.append(region)
     if group_by:
         where.append(_IS_REPRESENTATIVE)
-    params: list[Any] = []
     ranges = (
         ("l.price", price_min, price_max),
         ("l.area_m2", area_min, area_max),

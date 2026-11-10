@@ -110,7 +110,7 @@ def test_page_without_results_list_raises() -> None:
 
 def test_unknown_category_url_raises() -> None:
     with pytest.raises(ValueError):
-        SOURCE.parse_list(load("list_land_p1.html"), f"{BASE}/butai-kaune")
+        SOURCE.parse_list(load("list_land_p1.html"), f"{BASE}/butai-nezinomas")
 
 
 def stub() -> RawListing:
@@ -147,10 +147,10 @@ def test_detail_survives_strings_with_call_and_brace_tokens_in_arguments() -> No
     assert out.lat == pytest.approx(56.0210711) and out.lon == pytest.approx(21.0853747)
 
 
-def test_detail_rejects_coordinates_in_lithuania_but_outside_palanga() -> None:
+def test_detail_rejects_coordinates_outside_every_region() -> None:
     html = load("detail_apartment.html").replace(
         "coordinates:{lng:ac,lat:ad}",
-        "coordinates:{lng:25.28,lat:54.69}",  # Vilnius
+        "coordinates:{lng:22.5,lat:55.0}",  # inland, near no region
     )
     assert SOURCE.parse_detail(html, stub()).lat is None
 

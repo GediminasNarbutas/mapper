@@ -18,6 +18,7 @@ from urllib.parse import quote
 
 import httpx
 
+from app.core.regions import REGIONS
 from app.core.urls import is_https_on_domain
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,12 @@ def clean(text: str | None, limit: int) -> str:
 def safe_url(url: str) -> str:
     """A (domain-checked) scraped URL with every markdown-significant character percent-encoded."""
     return _URL_UNSAFE.sub(lambda m: f"%{ord(m.group()):02X}", url)
+
+
+def region_tag(region: str | None) -> str:
+    """'[Kaunas] ' for a known region key, else ''. Built from our own registry, never from
+    scraped text, so it needs no cleaning."""
+    return f"[{REGIONS[region].name}] " if region in REGIONS else ""
 
 
 def format_price(price: int | None) -> str:
@@ -143,7 +150,8 @@ class Notifier:
         if possibly:  # an older ad that might be this very property (weak match)
             description += " · possibly the same as " + ", ".join(clean(s, 40) for s in possibly)
         embed: dict[str, Any] = {
-            "title": clean(event.title, TITLE_MAX) or "Listing",
+            "title": region_tag(getattr(event, "region", None))
+            + (clean(event.title, TITLE_MAX - 30) or "Listing"),
             "description": description,
             "color": color,
         }
@@ -169,7 +177,8 @@ class Notifier:
                 also_text += " (possibly the same as " + ", ".join(clean(s, 40) for s in possibly)
                 also_text += ")"
             lines.append(
-                f"{format_price(e.price)} · {clean(e.type, 20)} · {clean(e.title, 80)}"
+                f"{region_tag(getattr(e, 'region', None))}{format_price(e.price)} · "
+                f"{clean(e.type, 20)} · {clean(e.title, 80)}"
                 f"{also_text}{suffix}"
             )
         lines.append(f"\nOpen the map: {self.base_url}/")
@@ -215,10 +224,10 @@ class Notifier:
         }
         return self.send("", [embed])
 
-    def failure(self, what: str, error: str) -> bool:
+    def failure(self, what: str, error: str, region: str | None = None) -> bool:
         """A source (or the whole run) failed."""
         embed = {
-            "title": f"Scrape failure: {clean(what, 60)}",
+            "title": f"Scrape failure: {region_tag(region)}{clean(what, 60)}",
             "description": clean(error, ERROR_MAX),
             "color": COLOR_ALERT,
         }
@@ -231,6 +240,10 @@ class Notifier:
             self.price_drops(result.price_drops, domains)
             for source in result.sources:
                 if source.status == "failed":
-                    self.failure(source.name, source.error or "unknown error")
+                    self.failure(
+                        source.name,
+                        source.error or "unknown error",
+                        getattr(source, "region", None),
+                    )
         except Exception:  # noqa: BLE001 - belt and braces; send() already never raises
             logger.warning("event=notify_failed", exc_info=True)

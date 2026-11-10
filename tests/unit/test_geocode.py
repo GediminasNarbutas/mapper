@@ -113,8 +113,29 @@ def test_http_error_is_not_cached(conn) -> None:
 
 def test_hit_far_from_palanga_is_treated_as_miss(conn) -> None:
     handler = Nominatim([hit(54.69, 25.28)])  # a namesake street in Vilnius
-    result = geocoder(conn, handler).resolve(listing(address="Vytauto g., Palanga"))
+    result = geocoder(conn, handler).resolve(
+        listing(address="Vytauto g., Palanga", region="palanga")
+    )
     assert result is not None and result[2] == "approx"
+
+
+def test_hit_in_another_region_is_a_miss_but_fine_for_that_region(conn) -> None:
+    kaunas_hit = hit(54.90, 23.90)
+    wrong = geocoder(conn, Nominatim([kaunas_hit])).resolve(
+        listing(address="Vytauto g., Palanga", region="palanga")
+    )
+    assert wrong is not None and wrong[2] == "approx"
+    right = geocoder(conn, Nominatim([kaunas_hit])).resolve(
+        listing(address="Vytauto g., Kaunas", region="kaunas")
+    )
+    assert right == (54.90, 23.90, "geocoded")
+
+
+def test_named_city_without_a_geocode_hit_sits_at_the_city_centre(conn) -> None:
+    result = geocoder(conn, Nominatim([[]])).resolve(
+        listing(title="Butas", address="Kaunas", region="kaunas")
+    )
+    assert result is not None and result[2] == "approx" and abs(result[0] - 54.8985) < 0.01
 
 
 def test_requests_are_spaced_at_least_one_second(conn) -> None:
@@ -128,7 +149,7 @@ def test_requests_are_spaced_at_least_one_second(conn) -> None:
 
 def test_nothing_known_returns_none(conn) -> None:
     handler = Nominatim([[]])
-    result = geocoder(conn, handler).resolve(listing(title="Butas", address="Kaunas"))
+    result = geocoder(conn, handler).resolve(listing(title="Butas", address="Raseiniai"))
     assert result is None
 
 
@@ -158,7 +179,7 @@ def test_settlement_centroids_match_declined_names(text, expected_lat_range) -> 
 
 
 def test_unknown_settlement_has_no_centroid() -> None:
-    assert settlement_centroid("Vilnius", None) is None
+    assert settlement_centroid("Raseiniai", None) is None
 
 
 @pytest.mark.parametrize("body", [[{"lat": "55.97"}], {"error": "x"}, [{"lat": None, "lon": 1}]])

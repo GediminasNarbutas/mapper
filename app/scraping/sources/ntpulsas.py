@@ -143,8 +143,15 @@ class Ntpulsas:
     name = "ntpulsas"
     domain = DOMAIN
     image_hosts = (DOMAIN,)  # thumbnails live under /images_mod/ on the same host
+    # A Palanga agency whose catalogue also holds Klaipeda-area and Curonian Spit objects. It has
+    # no city filter, so it is crawled once per run for all regions (region_agnostic) and the
+    # runner assigns each listing's region from its address/coordinates.
+    regions = frozenset({"palanga", "klaipeda", "neringa"})
+    region_agnostic = True
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
+    def search_urls(self, types: tuple[ListingType, ...], region: str | None = None) -> list[str]:
+        if region is not None and region not in self.regions:
+            return []
         return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:

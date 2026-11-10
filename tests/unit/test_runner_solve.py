@@ -39,7 +39,7 @@ class RecordingNotifier:
     def run_finished(self, result: RunResult, domains: dict) -> None:
         self.finished.append(result)
 
-    def failure(self, what: str, error: str) -> None:
+    def failure(self, what: str, error: str, region: str | None = None) -> None:
         self.failures.append((what, error))
 
 
@@ -177,7 +177,7 @@ def test_whole_run_failure_is_notified_and_still_raised(settings, monkeypatch) -
     def boom(*args, **kwargs):
         raise RuntimeError("db gone")
 
-    monkeypatch.setattr(runner_module.repo, "get_default_area", boom)
+    monkeypatch.setattr(runner_module.repo, "active_regions", boom)
     notifier = RecordingNotifier()
     with pytest.raises(RuntimeError):
         go(settings, [FakeSource()], notifier=notifier, geocoder=FakeGeocoder())

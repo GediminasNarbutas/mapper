@@ -23,8 +23,9 @@ CHALLENGE_URL = (
 class FakeBlockSource:
     name = SITE
     domain = "fakeblock.test"
+    regions = frozenset({"palanga"})
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
+    def search_urls(self, types: tuple[ListingType, ...], region: str | None) -> list[str]:
         return ["https://fakeblock.test/search"]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
