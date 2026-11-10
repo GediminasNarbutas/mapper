@@ -1,9 +1,49 @@
-/* Layout: toolbar and status line on top, the map fills the rest of the window. */
+/* iOS-style dark appearance. Always dark (not system-following), like iOS dark mode.
+   Only appearance lives here: layout/behaviour classes are set by the JS files.
+   The CSP forbids inline styles, so every rule is in this file. */
+
+/* ---- design tokens (iOS dark semantic palette) ---- */
+:root {
+  color-scheme: dark; /* native controls, scrollbars, number spinners render dark */
+
+  --bg: #000000;
+  --bg-grouped: #1c1c1e;
+  --bg-tertiary: #2c2c2e;
+  --separator: rgba(84, 84, 88, 0.65);
+  --label: #ffffff;
+  --label-2: rgba(235, 235, 245, 0.6);
+  --label-3: rgba(235, 235, 245, 0.3); /* placeholders and disabled text only */
+  --fill: rgba(120, 120, 128, 0.24);   /* iOS tertiary fill: inputs, idle controls */
+  --fill-hover: rgba(120, 120, 128, 0.36);
+
+  --tint: #0a84ff;            /* systemBlue */
+  --tint-text: #409cff;       /* lighter blue: keeps AA contrast on tinted/dark cards */
+  --tint-fill: #0071e3;       /* filled primary buttons: white text passes AA */
+  --tint-soft: rgba(10, 132, 255, 0.16);
+  --red: #ff453a;
+  --green: #30d158;
+  --orange: #ff9f0a;
+  --yellow: #ffd60a;
+  --purple: #bf5af2;
+  --indigo: #5e5ce6;
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --radius-card: 12px;
+  --radius-control: 9px;
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --ease: 160ms ease;
+}
+
+/* ---- base ---- */
 html, body {
   height: 100%;
   margin: 0;
-  font-family: system-ui, sans-serif;
-  font-size: 14px;
+  background: var(--bg);
+  color: var(--label);
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.3;
+  -webkit-font-smoothing: antialiased;
 }
 
 body {
@@ -11,58 +51,208 @@ body {
   flex-direction: column;
 }
 
-#toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  background: #f3f4f6;
-  border-bottom: 1px solid #d1d5db;
-}
-
-#toolbar .separator {
-  width: 1px;
-  align-self: stretch;
-  background: #d1d5db;
-}
-
-#help {
-  color: #4b5563;
-}
-
 /* Author display rules would otherwise beat the HTML "hidden" attribute. */
 [hidden] {
   display: none !important;
 }
 
-#status {
-  padding: 4px 10px;
-  min-height: 1.4em;
-  background: #fff;
-  border-bottom: 1px solid #e5e7eb;
+a {
+  color: var(--tint-text);
+  text-decoration: none;
 }
 
-/* No message -> no empty white strip under the toolbar. */
-#status:empty {
-  display: none;
+a:hover {
+  text-decoration: underline;
 }
 
-#status.error {
-  color: #b91c1c;
-  background: #fef2f2;
+/* Visible keyboard focus everywhere (mouse clicks do not show it). */
+:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
 }
 
-#status.ok {
-  color: #166534;
+h1 {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 8px 0 12px;
+}
+
+/* ---- controls ---- */
+button {
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--tint-soft);
+  color: var(--tint-text);
+  cursor: pointer;
+  transition: background var(--ease), opacity var(--ease), transform var(--ease);
+}
+
+button:hover:not(:disabled) {
+  background: rgba(10, 132, 255, 0.26);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.97);
+  opacity: 0.85;
+}
+
+button:disabled {
+  color: var(--label-3);
+  background: var(--fill);
+  cursor: default;
+}
+
+/* The one main action of a group: filled blue. */
+#btn-scrape,
+#btn-save,
+#btn-done {
+  background: var(--tint-fill);
+  color: #fff;
+  font-weight: 600;
+}
+
+#btn-scrape:hover:not(:disabled),
+#btn-save:hover:not(:disabled),
+#btn-done:hover:not(:disabled) {
+  background: #0a7cf0;
+}
+
+#btn-scrape:disabled,
+#btn-done:disabled {
+  background: var(--fill);
+  color: var(--label-3);
+}
+
+input[type="number"],
+select {
+  font: inherit;
+  font-size: 15px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--fill);
+  color: var(--label);
+  transition: background var(--ease), box-shadow var(--ease);
+}
+
+select {
+  padding-right: 8px;
+}
+
+select option {
+  background: var(--bg-tertiary);
+  color: var(--label);
+}
+
+input[type="number"]::placeholder {
+  color: var(--label-3);
+}
+
+input[type="number"]:hover,
+select:hover {
+  background: var(--fill-hover);
+}
+
+input[type="number"]:focus-visible,
+select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--tint);
+}
+
+input[type="checkbox"] {
+  accent-color: var(--tint);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+/* ---- navigation bar ---- */
+#toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--bg-grouped);
+  border-bottom: 0.5px solid var(--separator);
+  font-size: 15px;
+  position: relative;
+  z-index: 1200; /* above the map's panes */
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  #toolbar {
+    background: rgba(28, 28, 30, 0.72);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+  }
+}
+
+#toolbar strong {
+  font-size: 17px;
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+#toolbar label {
+  color: var(--label-2);
+}
+
+#toolbar .separator {
+  width: 0.5px;
+  align-self: stretch;
+  background: var(--separator);
+  margin: 2px 4px;
 }
 
 #toolbar .spacer {
   flex: 1;
 }
 
-/* Map on the left (primary), side panel on the right. min-height: 0 lets the row shrink to the
-   window instead of growing with the table. */
+#help {
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+/* ---- status line and banners ---- */
+#status {
+  padding: 6px 14px;
+  min-height: 1.4em;
+  font-size: 13px;
+  color: var(--label-2);
+  background: var(--bg-grouped);
+  border-bottom: 0.5px solid var(--separator);
+}
+
+/* No message -> no empty strip under the toolbar. */
+#status:empty {
+  display: none;
+}
+
+#status.error {
+  color: var(--red);
+  background: rgba(255, 69, 58, 0.14);
+}
+
+#status.ok {
+  color: var(--green);
+}
+
+/* Shown while a blocked site waits for a human to solve its CAPTCHA. */
+#captcha-banner {
+  padding: 8px 14px;
+  background: rgba(255, 159, 10, 0.16);
+  border-bottom: 0.5px solid rgba(255, 159, 10, 0.5);
+  color: var(--orange);
+  font-size: 15px;
+}
+
+/* ---- layout: map | resize handle | side panel ----
+   min-height: 0 lets the row shrink to the window instead of growing with the table. */
 #main {
   flex: 1;
   display: flex;
@@ -72,110 +262,265 @@ body {
 #map {
   flex: 1;
   min-width: 0;
+  background: #1a1a1c; /* what shows while tiles load */
+}
+
+#side-resizer {
+  flex: none;
+  position: relative;
+  z-index: 1100; /* the map's panes use z-index up to 1000 */
+  width: 10px;
+  background: var(--bg);
+  cursor: col-resize;
+  touch-action: none; /* let pointer events drive the drag instead of page scrolling */
+  user-select: none;
+}
+
+/* The visible grabber. */
+#side-resizer::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 40px;
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: var(--label-3);
+  transition: background var(--ease), height var(--ease);
+}
+
+#side-resizer:hover::before,
+#side-resizer.dragging::before,
+#side-resizer:focus-visible::before {
+  background: var(--tint);
+  height: 56px;
+}
+
+#side-resizer:focus-visible {
+  outline: none;
+}
+
+/* While dragging: no text selection, resize cursor everywhere. */
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 #side {
-  width: 460px;
+  /* Width is set by resize.js (inline CSSOM style); this is the default and the limits. */
+  width: 520px;
+  min-width: 280px;
+  max-width: 70vw;
+  flex: none;
+  box-sizing: border-box;
   overflow-y: auto;
-  border-left: 1px solid #d1d5db;
-  background: #fafafa;
+  padding: 12px 12px 24px;
+  background: var(--bg);
+  container-type: inline-size; /* the list table drops columns when the panel is narrow */
 }
 
+/* Inset grouped sections: rounded cards on the secondary background. */
 #side > section,
 #side > details {
-  padding: 8px 10px;
-  border-bottom: 1px solid #e5e7eb;
+  margin: 0 0 16px;
+  padding: 0;
+  background: var(--bg-grouped);
+  border-radius: var(--radius-card);
+  overflow: clip; /* round the corners without becoming a scroll container (sticky header) */
+}
+
+#side > #run-panel {
+  padding: 12px 14px 14px;
 }
 
 #side h2 {
-  margin: 0 0 4px;
+  margin: 0 0 8px;
   font-size: 13px;
+  font-weight: 600;
   text-transform: uppercase;
-  color: #4b5563;
+  letter-spacing: 0.02em;
+  color: var(--label-2);
 }
 
 #side summary {
   cursor: pointer;
+  padding: 12px 14px;
+  font-size: 17px;
   font-weight: 600;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: background var(--ease);
+}
+
+#side summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Disclosure chevron, like an iOS list header. */
+#side summary::after {
+  content: "";
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--label-3);
+  border-bottom: 2px solid var(--label-3);
+  transform: rotate(45deg);
+  transition: transform var(--ease);
+}
+
+#side details[open] > summary::after {
+  transform: rotate(-135deg);
+}
+
+#side summary:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+#list-count {
+  color: var(--label-2);
+  font-weight: 400;
+  font-size: 15px;
 }
 
 /* ---- scrape status ---- */
+#run-summary {
+  font-size: 15px;
+}
+
 #run-sources {
   list-style: none;
-  margin: 6px 0;
+  margin: 8px 0;
   padding: 0;
 }
 
 .run-source {
-  padding: 4px 0;
-  border-top: 1px solid #eee;
+  padding: 8px 0;
+  border-top: 0.5px solid var(--separator);
+  font-size: 15px;
 }
 
 .run-counts {
-  color: #4b5563;
-  font-size: 12px;
+  color: var(--label-2);
+  font-size: 13px;
 }
 
 .run-error {
-  color: #b91c1c;
-  font-size: 12px;
+  color: var(--red);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
+/* Status chips: small rounded pills. */
 .badge {
   display: inline-block;
-  padding: 0 6px;
-  border-radius: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
   font-size: 12px;
-  background: #e5e7eb;
+  font-weight: 600;
+  background: var(--fill);
+  color: var(--label-2);
 }
 
-.badge.st-ok { background: #dcfce7; color: #166534; }
-.badge.st-failed { background: #fee2e2; color: #991b1b; }
-.badge.st-blocked { background: #fef3c7; color: #92400e; }
-.badge.st-running, .badge.st-pending { background: #dbeafe; color: #1e40af; }
+.badge.st-ok { background: rgba(48, 209, 88, 0.18); color: var(--green); }
+.badge.st-failed { background: rgba(255, 69, 58, 0.2); color: #ff6b63; }
+.badge.st-blocked { background: rgba(255, 159, 10, 0.2); color: var(--orange); }
+.badge.st-running, .badge.st-pending { background: var(--tint-soft); color: var(--tint-text); }
 
 #run-message {
-  margin-left: 6px;
-  color: #92400e;
+  margin-left: 8px;
+  color: var(--orange);
+  font-size: 13px;
 }
 
 /* ---- filters ---- */
+#filter-form {
+  padding: 0 14px 4px;
+}
+
 .field-row {
-  margin: 6px 0;
+  margin: 0;
+  padding: 8px 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  border-top: 0.5px solid var(--separator);
+  font-size: 15px;
+}
+
+.field-row:first-child {
+  border-top: 0;
+}
+
+.field-row label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--label-2);
 }
 
 .field-row input[type="number"] {
-  width: 90px;
+  width: 84px;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .field-row.checks > span {
-  min-width: 48px;
+  min-width: 52px;
+  color: var(--label-2);
 }
 
+/* Type / Source checkboxes read as small selectable pills (segment-like) but stay real checkboxes. */
 .field-row.checks label {
-  margin-right: 6px;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--label);
+  cursor: pointer;
+  transition: background var(--ease), color var(--ease);
+}
+
+.field-row.checks label:hover {
+  background: var(--fill-hover);
+}
+
+.field-row.checks label:has(input:checked) {
+  background: var(--tint-soft);
+  color: var(--tint-text);
+}
+
+.field-row.checks label:has(input:focus-visible) {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
 }
 
 .error {
-  color: #b91c1c;
+  color: var(--red);
+  font-size: 13px;
+}
+
+#filter-message:empty {
+  display: none;
 }
 
 .legend {
-  margin: 6px 0 0;
-  color: #4b5563;
-  font-size: 12px;
+  margin: 0;
+  padding: 10px 14px 14px;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 1.4;
+  border-top: 0.5px solid var(--separator);
 }
 
 .swatch {
   display: inline-block;
   width: 10px;
   height: 10px;
-  margin-right: 2px;
   background: var(--pin-color);
 }
 
@@ -183,84 +528,131 @@ body {
 .swatch.pin-house { border-radius: 2px; }
 .swatch.pin-land { transform: rotate(45deg) scale(0.85); }
 
-/* ---- list ---- */
+/* ---- list: table rows as iOS list cells ---- */
 #list-wrap {
-  margin-top: 6px;
+  border-top: 0.5px solid var(--separator);
 }
 
 #list-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 #list-table th {
   position: sticky;
-  top: 0;
-  background: #f3f4f6;
+  top: -12px; /* sticks flush to the top of the scrolling panel (it has 12px padding) */
+  z-index: 1;
+  background: var(--bg-grouped);
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
+  transition: color var(--ease);
 }
 
-#list-table th[aria-sort="ascending"]::after { content: " \25B2"; font-size: 9px; }
-#list-table th[aria-sort="descending"]::after { content: " \25BC"; font-size: 9px; }
+#list-table th:hover {
+  color: var(--label);
+}
+
+#list-table th[aria-sort="ascending"]::after { content: " \25B2"; font-size: 9px; color: var(--tint-text); }
+#list-table th[aria-sort="descending"]::after { content: " \25BC"; font-size: 9px; color: var(--tint-text); }
 
 #list-table th,
 #list-table td {
-  padding: 3px 4px;
-  border-bottom: 1px solid #eee;
+  padding: 8px 6px;
+  border-bottom: 0.5px solid var(--separator);
+}
+
+#list-table th:first-child,
+#list-table td:first-child {
+  padding-left: 14px;
 }
 
 #list-table td.num {
   text-align: right;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#list-table td:first-child {
+  font-weight: 600;
 }
 
 #list-body tr {
   cursor: pointer;
+  transition: background var(--ease);
+}
+
+#list-body tr:last-child td {
+  border-bottom: 0;
 }
 
 #list-body tr:hover,
 #list-body tr.hover {
-  background: #e0f2fe;
+  background: rgba(255, 255, 255, 0.07);
 }
 
 #list-body tr.selected {
-  background: #bfdbfe;
+  background: rgba(10, 132, 255, 0.28);
 }
 
 #list-body tr.row-new td:first-child {
-  box-shadow: inset 3px 0 0 #facc15;
+  box-shadow: inset 3px 0 0 var(--yellow);
 }
 
 #list-body tr.row-drop td:first-child {
-  color: #b91c1c;
+  color: var(--red);
 }
 
 #list-body tr.row-muted td:not(.col-alerts) {
   opacity: 0.55;
 }
 
-.mute-btn {
-  padding: 0 3px;
-  border: 1px solid transparent;
-  background: none;
-  font-size: 12px;
-  line-height: 16px;
-  cursor: pointer;
+#list-body tr.row-removed {
+  color: var(--label-2);
+  text-decoration: line-through;
 }
 
-.mute-btn:hover,
+/* Narrow panel: hide the less important columns instead of squeezing all of them.
+   Column order: price, per m2, size, first seen, type, source, alerts. */
+@container (max-width: 480px) {
+  #list-table th:nth-child(6), #list-table td:nth-child(6) {
+    display: none;
+  }
+}
+
+@container (max-width: 440px) {
+  #list-table th:nth-child(4), #list-table td:nth-child(4) {
+    display: none;
+  }
+}
+
+@container (max-width: 340px) {
+  #list-table th:nth-child(5), #list-table td:nth-child(5) {
+    display: none;
+  }
+}
+
+.mute-btn {
+  padding: 0 4px;
+  border: 1px solid transparent;
+  background: none;
+  font-size: 13px;
+  line-height: 20px;
+  border-radius: 6px;
+}
+
+.mute-btn:hover:not(:disabled),
 .mute-btn:focus-visible {
-  border-color: #6b7280;
-  border-radius: 3px;
+  background: var(--fill-hover);
 }
 
 .mute-btn.is-muted {
-  background: #e5e7eb;
-  border-radius: 3px;
+  background: var(--fill);
 }
 
 #list-table .col-alerts {
@@ -268,17 +660,12 @@ body {
   cursor: default;
 }
 
-#list-body tr.row-removed {
-  color: #9ca3af;
-  text-decoration: line-through;
-}
-
 /* ---- map pins ----
    Colour + shape = type. The pin box itself is empty; ::before draws the shape and ::after the
    price-drop badge. Classes are set by map.js (iconFor). */
-.pin-apartment { --pin-color: #7c3aed; }
-.pin-house { --pin-color: #ea580c; }
-.pin-land { --pin-color: #16a34a; }
+.pin-apartment { --pin-color: var(--purple); }
+.pin-house { --pin-color: var(--orange); }
+.pin-land { --pin-color: var(--green); }
 
 .pin {
   background: none;
@@ -290,9 +677,9 @@ body {
   position: absolute;
   inset: 3px;
   box-sizing: border-box;
-  background: var(--pin-color, #6b7280);
+  background: var(--pin-color, #8e8e93);
   border: 2px solid #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
 }
 
 .pin-apartment::before { border-radius: 50%; }
@@ -301,13 +688,13 @@ body {
 
 /* Approximate location: hollow with a dashed outline instead of a solid dot. */
 .pin-approx::before {
-  background: #fff;
-  border: 2px dashed var(--pin-color, #6b7280);
+  background: var(--bg-grouped);
+  border: 2px dashed var(--pin-color, #8e8e93);
 }
 
 /* New since last visit: yellow ring around the shape. */
 .pin-new::before {
-  box-shadow: 0 0 0 3px #facc15, 0 0 8px 3px rgba(250, 204, 21, 0.9);
+  box-shadow: 0 0 0 3px var(--yellow), 0 0 8px 3px rgba(255, 214, 10, 0.85);
 }
 
 /* Price dropped: small red badge with an arrow, top right. */
@@ -319,10 +706,11 @@ body {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #dc2626;
+  background: var(--red);
   color: #fff;
-  font: 700 10px/14px sans-serif;
+  font: 700 10px/14px var(--font);
   text-align: center;
+  box-shadow: 0 0 0 1.5px #000;
 }
 
 /* Duplicate group (same property on several sites): "xN" badge, bottom right. */
@@ -330,11 +718,12 @@ body {
   position: absolute;
   bottom: -6px;
   right: -8px;
-  padding: 0 3px;
-  border-radius: 7px;
-  background: #111827;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.55);
   color: #fff;
-  font: 700 10px/14px sans-serif;
+  font: 700 10px/14px var(--font);
   pointer-events: none;
 }
 
@@ -346,16 +735,17 @@ body {
   position: absolute;
   top: -7px;
   left: -7px;
-  font: 9px/12px sans-serif;
+  font: 9px/12px var(--font);
   pointer-events: none;
 }
 
 .card-alerts {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 .alert-toggle {
-  font-size: 12px;
+  font-size: 13px;
+  padding: 4px 10px;
 }
 
 .alert-error {
@@ -363,21 +753,164 @@ body {
 }
 
 /* Highlight from hovering a list row (also applied to a cluster that hides the marker). */
-.pin-hover::before { outline: 3px solid #111827; outline-offset: 1px; }
-.marker-cluster.pin-hover { outline: 3px solid #111827; border-radius: 50%; }
+.pin-hover::before { outline: 3px solid #fff; outline-offset: 1px; }
+.marker-cluster.pin-hover { outline: 3px solid #fff; border-radius: 50%; }
 
-/* ---- hover card and popup ---- */
+/* ---- Leaflet overrides (vendored CSS stays untouched) ---- */
+.leaflet-container {
+  font-family: var(--font);
+  font-size: 15px;
+  background: #1a1a1c;
+}
+
+/* Standard OSM tiles (tile policy), dimmed to sit in a dark UI. Not inverted. */
+.leaflet-tile-pane {
+  filter: brightness(0.75) contrast(1.05) saturate(0.85);
+}
+
+.leaflet-container a {
+  color: var(--tint-text);
+}
+
+/* Zoom control and other button bars. */
+.leaflet-bar,
+.leaflet-touch .leaflet-bar {
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(44, 44, 46, 0.85);
+  box-shadow: var(--shadow-pop);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .leaflet-bar {
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+  }
+}
+
+.leaflet-bar a,
+.leaflet-touch .leaflet-bar a {
+  background: transparent;
+  color: var(--tint-text);
+  border-bottom: 0.5px solid var(--separator);
+  transition: background var(--ease);
+}
+
+.leaflet-bar a:last-child {
+  border-bottom: 0;
+}
+
+.leaflet-bar a:hover,
+.leaflet-bar a:focus {
+  background: var(--fill-hover);
+  color: var(--tint-text);
+}
+
+.leaflet-bar a.leaflet-disabled {
+  background: transparent;
+  color: var(--label-3);
+}
+
+/* Geoman toolbar buttons use dark icon images: invert them for the dark buttons. */
+.leaflet-pm-toolbar .control-icon {
+  filter: invert(1);
+}
+
+.leaflet-control-attribution {
+  background: rgba(28, 28, 30, 0.75);
+  color: var(--label-2);
+  font-size: 11px;
+  border-radius: 8px 0 0 0;
+  padding: 1px 6px;
+}
+
+.leaflet-control-attribution a {
+  color: var(--tint-text);
+}
+
+/* Popup: dark rounded card. */
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: var(--bg-grouped);
+  color: var(--label);
+  box-shadow: var(--shadow-pop);
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 14px;
+}
+
+.leaflet-popup-content {
+  margin: 6px;
+  font-size: 15px;
+}
+
+.leaflet-container a.leaflet-popup-close-button {
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  font: 18px/20px var(--font);
+  border-radius: 50%;
+  color: var(--label-2);
+  transition: background var(--ease), color var(--ease);
+}
+
+.leaflet-container a.leaflet-popup-close-button:hover {
+  background: var(--fill-hover);
+  color: var(--label);
+}
+
+/* Hover card (tooltip). */
+.leaflet-tooltip {
+  background: var(--bg-tertiary);
+  color: var(--label);
+  border: 0;
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+}
+
+.leaflet-tooltip-top:before { border-top-color: var(--bg-tertiary); }
+.leaflet-tooltip-bottom:before { border-bottom-color: var(--bg-tertiary); }
+.leaflet-tooltip-left:before { border-left-color: var(--bg-tertiary); }
+.leaflet-tooltip-right:before { border-right-color: var(--bg-tertiary); }
+
 .leaflet-tooltip.card-tip {
   white-space: normal;
-  width: 260px;
+  width: 270px;
   padding: 0;
 }
 
+/* Polygon editing handles from Geoman stay clearly visible on the dark map. */
+.leaflet-container .marker-icon {
+  box-shadow: 0 0 0 1.5px var(--tint), 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+/* Cluster bubbles in accent tones (size classes are set by markercluster). */
+.marker-cluster-small { background-color: rgba(10, 132, 255, 0.35); }
+.marker-cluster-small div { background-color: #0a6fd6; }
+.marker-cluster-medium { background-color: rgba(94, 92, 230, 0.4); }
+.marker-cluster-medium div { background-color: var(--indigo); }
+.marker-cluster-large { background-color: rgba(191, 90, 242, 0.4); }
+.marker-cluster-large div { background-color: #9a3fcf; }
+
+.marker-cluster div {
+  color: #fff;
+  font: 700 13px/1 var(--font);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.marker-cluster span {
+  line-height: 30px;
+}
+
+/* ---- hover card and popup content ---- */
 .card {
   display: flex;
-  gap: 8px;
-  padding: 6px;
-  font-size: 12px;
+  gap: 10px;
+  padding: 8px;
+  font-size: 13px;
   line-height: 1.35;
 }
 
@@ -385,7 +918,7 @@ body {
   width: 88px;
   height: 66px;
   object-fit: cover;
-  border-radius: 3px;
+  border-radius: 8px;
   flex: none;
 }
 
@@ -394,16 +927,21 @@ body {
 }
 
 .card-price {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .card-was {
   margin-left: 6px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
-  color: #991b1b;
+  color: var(--red);
   text-decoration: line-through;
+}
+
+.card-title {
+  font-weight: 500;
 }
 
 .card-title,
@@ -411,8 +949,9 @@ body {
   overflow-wrap: anywhere;
 }
 
+.card-facts,
 .card-meta {
-  color: #6b7280;
+  color: var(--label-2);
 }
 
 .card-links a {
@@ -421,36 +960,21 @@ body {
 }
 
 .card-history-title {
-  margin-top: 6px;
+  margin-top: 8px;
   font-weight: 600;
 }
 
 .card-history-list {
   margin: 2px 0 0;
   padding-left: 16px;
+  font-variant-numeric: tabular-nums;
 }
 
-.leaflet-popup-content {
-  margin: 4px;
-}
-
-/* Shown while a blocked site waits for a human to solve its CAPTCHA. */
-#captcha-banner {
-  padding: 6px 10px;
-  background: #fef3c7;
-  border-bottom: 1px solid #f59e0b;
-  color: #78350f;
-}
-
-#captcha-banner[hidden] {
-  display: none;
-}
-
-/* captcha.html */
+/* ---- captcha.html ---- */
 #solve-page {
   max-width: 1320px;
   margin: 0 auto;
-  padding: 10px;
+  padding: 14px;
 }
 
 #solve-bar {
@@ -458,13 +982,39 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  background: var(--bg-grouped);
+  border-radius: var(--radius-card);
+  font-size: 15px;
+}
+
+#solve-countdown {
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
+#solve-message {
+  color: var(--orange);
+  font-size: 13px;
+}
+
+#solve-help {
+  color: var(--label-2);
+  font-size: 15px;
 }
 
 #solve-screen {
   width: 1280px;
   max-width: 100%;
   height: 900px;
-  background: #111827;
+  background: var(--bg-grouped);
+  border-radius: var(--radius-card);
   overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }

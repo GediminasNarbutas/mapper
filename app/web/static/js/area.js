@@ -11,7 +11,7 @@
     help: document.getElementById("help"),
     status: document.getElementById("status"),
   };
-  const POLYGON_STYLE = { color: "#2563eb", weight: 3 };
+  const POLYGON_STYLE = { color: "#0a84ff", weight: 3, fillColor: "#0a84ff", fillOpacity: 0.12 };
 
   let polygon = null; // the single Leaflet polygon currently on the map
 
