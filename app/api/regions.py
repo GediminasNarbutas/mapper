@@ -5,6 +5,7 @@ starting search area from the bundled draft polygon.
 """
 
 import json
+import logging
 import sqlite3
 from typing import Annotated, Any
 
@@ -15,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from app.core.regions import REGIONS, is_region
 from app.db import repo
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/regions")
 
 
@@ -33,8 +35,15 @@ def check_region(key: str | None, conn: sqlite3.Connection) -> str:
 
 
 def ensure_area(conn: sqlite3.Connection, key: str) -> None:
-    """Create the region's first area from its seed file if it has none yet."""
-    repo.ensure_seed_area(conn, key)
+    """Create the region's first area from its seed file if it has none yet. A broken seed is a
+    server problem (500 with a clear message), and nothing is written."""
+    try:
+        repo.ensure_seed_area(conn, key)
+    except (OSError, ValueError, KeyError) as exc:
+        logger.error("event=seed_unusable region=%s error=%s", key, exc)
+        raise HTTPException(
+            status_code=500, detail=f"Seed polygon of region {key} is unusable"
+        ) from exc
 
 
 def _area_json(conn: sqlite3.Connection, key: str) -> dict[str, Any]:
@@ -86,9 +95,9 @@ def put_selected(request: Request, body: SelectBody) -> dict[str, Any]:
     conn = _db(request)
     if not is_region(body.region):
         raise HTTPException(status_code=422, detail="Unknown region")
+    area = _area_json(conn, body.region)  # first: a broken seed must leave no trace
     newly_activated = repo.activate_if_new(conn, body.region)
     repo.set_selected_region(conn, body.region)
-    area = _area_json(conn, body.region)
     states = repo.region_states(conn)
     return {
         "region": body.region,

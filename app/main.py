@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import area, captcha, health, listings, regions, runs
 from app.core.geo import ring_to_geojson, validate_polygon
+from app.core.regions import validate_seeds
 from app.db import repo
 from app.db.connection import connect, migrate
 from app.logging_setup import configure_logging
@@ -53,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        validate_seeds()  # a broken region seed fails startup, not a later click
         settings.ensure_dirs()
         conn = connect(settings.db_path)
         migrate(conn)

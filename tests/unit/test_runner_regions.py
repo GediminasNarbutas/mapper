@@ -1,12 +1,20 @@
 """Runner with several regions: which jobs run, region assignment, scoped removal, dedupe."""
 
+import dataclasses
+
+import pytest
+
 from app.core.notify import Notifier, region_tag
 from app.db import repo
 from app.scraping.base import ListingType
+from app.scraping.browser import SiteBlocked
+from app.scraping.captcha import registry
 from tests.unit.test_runner import FakeSource, go, raw, row
+from tests.unit.test_runner_solve import RecordingNotifier, SolveFetcher
 
 KAUNAS = (54.90, 23.90)  # inside the Kaunas seed polygon
 KLAIPEDA = (55.70, 21.15)  # inside the Klaipeda seed polygon
+NIDA = (55.304, 21.005)  # inside the Neringa seed polygon
 
 
 class PerRegionSource(FakeSource):
@@ -229,3 +237,225 @@ def test_digest_lines_and_failures_carry_the_region_tag() -> None:
     assert lines[0].startswith("[Kaunas] ")
     assert region_tag("klaipeda") == "[Klaipėda] " and region_tag(None) == ""
     assert region_tag("../evil") == ""  # only registry keys are ever tagged
+
+
+# ---- alerts of a single-region manual run -------------------------------------------------
+
+
+class NationalSource(AgnosticSource):
+    regions = frozenset({"palanga", "neringa", "klaipeda"})
+
+
+def test_single_region_run_still_notifies_for_other_active_regions(settings, conn) -> None:
+    sent: list[str] = []
+
+    class Recorder(Notifier):
+        def send(self, content, embeds=None) -> bool:  # type: ignore[override]
+            sent.extend(e["title"] for e in embeds or [])
+            return True
+
+    activate(conn, "neringa")  # palanga + neringa are active, klaipeda is not
+    src = NationalSource(
+        pages={
+            "https://fake.lt/search": (
+                [
+                    raw("n", address="Pušyno g., Nida", coords=NIDA, title="Butas Nida"),
+                    raw("k", address="Klaipėda", coords=KLAIPEDA, title="Butas Klp"),
+                ],
+                None,
+            )
+        }
+    )
+    result = go(
+        settings, [src], regions=["palanga"],
+        notifier=Recorder("https://discord.example/h", "http://x"),
+    )  # fmt: skip
+    assert {e.source_id for e in result.new_in_polygon} == {"n"}  # klaipeda: inactive, silent
+    assert "[Neringa] Butas Nida" in sent
+    assert not any("Butas Klp" in t for t in sent)
+    assert row(conn, "k")["in_polygon"] == 1  # still stored
+
+
+# ---- page caps and removals ----------------------------------------------------------------
+
+
+def two_page_source() -> PerRegionSource:
+    return PerRegionSource(
+        pages={
+            "https://fake.lt/search-palanga": ([raw("1")], "https://fake.lt/page2"),
+            "https://fake.lt/page2": ([raw("2")], None),
+        }
+    )
+
+
+def test_page_cap_resolution_per_region(settings) -> None:
+    capped = dataclasses.replace(
+        settings, scrape_max_pages=5, scrape_max_pages_regions=(("vilnius", 60),)
+    )
+    assert capped.max_pages_for("vilnius") == 60
+    assert capped.max_pages_for("palanga") == 5
+    assert capped.max_pages_for(None) == 5
+
+
+def test_region_page_cap_lets_a_big_city_finish_and_remove(settings, conn) -> None:
+    src = two_page_source()
+    wide = dataclasses.replace(
+        settings, scrape_max_pages=1, scrape_max_pages_regions=(("palanga", 5),)
+    )
+    go(wide, [src])
+    src.pages["https://fake.lt/search-palanga"] = ([raw("1")], None)  # "2" is gone
+    go(wide, [src])
+    go(wide, [src])
+    assert row(conn, "2")["removed_at"] is not None  # the raised cap made removal judgeable
+
+
+def test_capped_jobs_never_register_removals(settings, conn) -> None:
+    src = two_page_source()
+    go(settings, [src])  # an uncapped run learns both listings
+    narrow = dataclasses.replace(settings, scrape_max_pages=1)
+    first = go(narrow, [src])
+    assert first.sources[0].complete is False
+    for _ in range(3):
+        go(narrow, [src])  # "2" is beyond the cap: not seen, but nothing proves it is gone
+    assert row(conn, "2")["removed_at"] is None and row(conn, "2")["missed_runs"] == 0
+
+
+def test_uncapped_crawl_is_marked_complete(settings, conn) -> None:
+    result = go(settings, [two_page_source()])
+    assert result.sources[0].complete is True
+
+
+# ---- a source blocked while covering two regions -------------------------------------------
+
+
+def blocked_two_regions() -> PerRegionSource:
+    return PerRegionSource(
+        pages={
+            "https://fake.lt/search-palanga": ([raw("p1")], None),
+            "https://fake.lt/search-kaunas": ([raw("k1", coords=KAUNAS, address="Kaunas")], None),
+        }
+    )
+
+
+class ReblockFetcher(SolveFetcher):
+    """Blocked until the "human" solves it; afterwards the pages whose URL ends with one of
+    `reblock` are still blocked (a challenge that did not take for them)."""
+
+    def __init__(self, blocked: set[str], reblock: tuple[str, ...] = (), action="done") -> None:
+        super().__init__(blocked, action=action)
+        self.reblock = reblock
+        self.solved = False
+
+    def begin_solve(self, site: str, url: str, display) -> None:
+        super().begin_solve(site, url, display)
+        self.solved = self.action == "done"
+
+    def fetch(self, site: str, url: str):
+        if self.solved and url.endswith(self.reblock):
+            self.calls.append((site, url))
+            raise SiteBlocked("still blocked", url="https://fake.lt/challenge")
+        return super().fetch(site, url)
+
+
+@pytest.fixture
+def solving(settings):
+    registry.clear()
+    return dataclasses.replace(settings, captcha_solve_enabled=True)
+
+
+def region_rows(conn):
+    return [(r["region"], r["status"]) for r in repo.list_runs(conn, 1)[0]["sources"]]
+
+
+def test_blocked_multi_region_source_notifies_once_and_skips_the_rest(settings, conn) -> None:
+    activate(conn, "kaunas")
+    fetcher = SolveFetcher({"fake"})
+    notifier = RecordingNotifier()
+    result = go(settings, [blocked_two_regions()], fetcher, notifier=notifier)  # solve disabled
+    assert notifier.captcha == [("fake", "test block", False)]  # one alert, not one per region
+    assert [(s.region, s.status) for s in result.sources] == [
+        ("palanga", "blocked"), ("kaunas", "blocked"),
+    ]  # fmt: skip
+    assert result.sources[1].error.startswith("skipped")
+    assert len(fetcher.calls) == 1  # the second region was never requested
+    assert region_rows(conn) == [("palanga", "blocked"), ("kaunas", "blocked")]
+
+
+def test_solved_multi_region_source_rescrapes_every_region(solving, conn) -> None:
+    activate(conn, "kaunas")
+    notifier = RecordingNotifier()
+    result = go(solving, [blocked_two_regions()], SolveFetcher({"fake"}), notifier=notifier)
+
+    assert len(notifier.captcha) == 1
+    assert [(s.region, s.status, s.new) for s in result.sources] == [
+        ("palanga", "ok", 1), ("kaunas", "ok", 1),
+    ]  # fmt: skip
+    assert region_rows(conn) == [("palanga", "ok"), ("kaunas", "ok")]
+    assert row(conn, "p1")["region"] == "palanga" and row(conn, "k1")["region"] == "kaunas"
+    assert {e.region for e in result.new_in_polygon} == {"palanga", "kaunas"}
+    assert result.status == "ok"
+
+
+def test_first_retry_blocked_again_keeps_all_blocked_and_removes_nothing(solving, conn) -> None:
+    activate(conn, "kaunas")
+    src = blocked_two_regions()
+    go(solving, [src], SolveFetcher(set()), notifier=RecordingNotifier())  # both listings known
+    src.pages["https://fake.lt/search-palanga"] = ([raw("p0")], None)
+    src.pages["https://fake.lt/search-kaunas"] = ([raw("k0", coords=KAUNAS)], None)
+    for _ in range(3):
+        fetcher = ReblockFetcher({"fake"}, reblock=("search-palanga",))
+        result = go(solving, [src], fetcher, notifier=RecordingNotifier())
+        assert [s.status for s in result.sources] == ["blocked", "blocked"]
+    for sid in ("p1", "k1"):
+        assert row(conn, sid)["removed_at"] is None and row(conn, sid)["missed_runs"] == 0
+    assert row(conn, "p0") is None and row(conn, "k0") is None
+
+
+def test_second_region_blocked_again_after_solve_stays_blocked_alone(solving, conn) -> None:
+    activate(conn, "kaunas")
+    fetcher = ReblockFetcher({"fake"}, reblock=("search-kaunas",))
+    result = go(solving, [blocked_two_regions()], fetcher, notifier=RecordingNotifier())
+    assert [(s.region, s.status) for s in result.sources] == [
+        ("palanga", "ok"), ("kaunas", "blocked"),
+    ]  # fmt: skip
+    assert result.status == "partial"
+    assert region_rows(conn) == [("palanga", "ok"), ("kaunas", "blocked")]
+    assert row(conn, "p1") is not None and row(conn, "k1") is None
+
+
+def test_solve_timeout_leaves_every_region_blocked(solving, conn, monkeypatch) -> None:
+    activate(conn, "kaunas")
+    ticks = iter(range(0, 10**6, 10_000))
+    monkeypatch.setattr(registry, "_clock", lambda: next(ticks))
+    result = go(
+        solving, [blocked_two_regions()], SolveFetcher({"fake"}, action=None),
+        notifier=RecordingNotifier(),
+    )  # fmt: skip
+    assert [s.status for s in result.sources] == ["blocked", "blocked"]
+    assert region_rows(conn) == [("palanga", "blocked"), ("kaunas", "blocked")]
+    assert registry.pending() == []
+    assert row(conn, "p1") is None
+
+
+# ---- region of a listing seen by two overlapping searches ------------------------------------
+
+
+def test_listing_seen_by_an_overlapping_region_search_keeps_its_region(settings, conn) -> None:
+    src = PerRegionSource(
+        pages={
+            "https://fake.lt/search-klaipeda": (
+                [raw("x", coords=KLAIPEDA, address="Klaipėda")],
+                None,
+            ),
+            "https://fake.lt/search-palanga": (
+                [raw("x", coords=KLAIPEDA, address="Klaipėdos pl.")],
+                None,
+            ),
+        }
+    )
+    activate(conn, "klaipeda")
+    go(settings, [src], regions=["klaipeda"])
+    assert row(conn, "x")["region"] == "klaipeda"
+    go(settings, [src], regions=["palanga"])  # the Palanga search also lists it (border overlap)
+    kept = row(conn, "x")
+    assert kept["region"] == "klaipeda" and kept["in_polygon"] == 1

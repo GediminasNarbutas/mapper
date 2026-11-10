@@ -108,6 +108,14 @@ uv run pytest
 - Each listing carries a `region`, set from the search that found it. `ntpulsas.lt` has no city
   filter: it is crawled once per run and its listings get a region from the places named in the
   address, else the nearest region centre within 25 km, else none (stored, never shown).
+- **Page caps and removal tracking.** A search is crawled up to `SCRAPE_MAX_PAGES` result pages
+  (default 20) per start URL. A crawl that hits the cap is incomplete, so it never marks listings
+  as removed (missing listings prove nothing). Small towns finish well under the cap; a big city
+  (Vilnius, Kaunas) may not. To track removals there, raise its cap with
+  `SCRAPE_MAX_PAGES_<REGION>` (e.g. `SCRAPE_MAX_PAGES_VILNIUS=60`). Trade-off: every page is a
+  request with a 3-6 s politeness delay, so a high cap makes the daily run longer and loads the
+  site more. Leave it low if you only care about new listings. A manual run of one region still
+  alerts for every active region's new listings.
 - API: `GET /api/regions`, `GET|PUT /api/regions/selected` (`{"region": "kaunas"}`),
   `PUT /api/regions/{key}/active` (`{"active": true}`, 409 for the last active region), a
   `region` query parameter on `/api/area*`, `/api/listings`, `/api/runs/latest` and

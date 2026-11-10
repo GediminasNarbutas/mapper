@@ -4,7 +4,13 @@
 - Schedule: **one run per day** (configurable `SCRAPE_CRON`, default `0 4 * * *` Europe/Vilnius).
 - Per-site rate limit: min 3 s + random 0–3 s jitter between page loads; max 1 concurrent page per site.
 - Sites run sequentially within a run. Never parallelize requests to one site.
-- Stop paginating once listings fall outside the polygon's bounding box or a page has no new IDs.
+- Stop paginating once a page has no new IDs. A bounding-box stop (listings outside the polygon)
+  is NOT implemented: no source's list pages carry coordinates and sorting by distance is
+  disallowed or unavailable, so it could cut a crawl short wrongly.
+- Page cap: `SCRAPE_MAX_PAGES` per start URL, overridable per region with
+  `SCRAPE_MAX_PAGES_<REGION>`. A job that hit the cap is incomplete and NEVER registers misses
+  or removals. Big-city removal tracking therefore needs a cap high enough to reach the end of
+  the results; the price is more page loads (3-6 s each) and more load on the site.
 - Prefer site search/filter URLs scoped to Palanga municipality + listing type, so fewer pages are fetched.
 - Read `robots.txt` once per site during implementation. Note the result in the source module docstring.
   If a needed path is disallowed, stop and flag it in PLAN.md as a blocker. Don't silently ignore it.

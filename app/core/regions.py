@@ -83,6 +83,8 @@ REGION_KEYS = tuple(REGIONS)
 _NOT_TOWN_NEXT = {
     "r", "raj", "rajonas", "rajono", "g", "pl", "pr", "al", "gatve", "plentas", "prospektas",
     "aleja", "skg", "kel", "tak",
+    "rajone", "sav", "savivaldybe", "savivaldybes", "apskr", "apskritis", "apskrities",
+    "seniunija", "seniunijos", "seniunijoje", "sen",
 }  # fmt: skip
 
 
@@ -145,6 +147,19 @@ def assign_region(
     if lat is not None and lon is not None:
         return nearest_region(lat, lon)
     return None
+
+
+def validate_seeds() -> None:
+    """Fail fast (startup) when any region's bundled polygon is missing or invalid."""
+    from app.core.geo import InvalidPolygon, validate_polygon
+
+    for key in REGIONS:
+        try:
+            validate_polygon(default_polygon(key))
+        except (OSError, ValueError, KeyError, InvalidPolygon) as exc:
+            raise RuntimeError(
+                f"Seed polygon of region {key!r} ({REGIONS[key].seed_file}) is unusable: {exc}"
+            ) from exc
 
 
 def default_polygon(key: str) -> dict[str, Any]:

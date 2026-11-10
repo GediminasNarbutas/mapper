@@ -221,3 +221,33 @@ def test_start_run_for_one_region(client, auth, monkeypatch) -> None:
     # Not active -> 409; unknown -> 422.
     assert client.post("/api/runs?region=kaunas", auth=auth, headers=SAME_ORIGIN).status_code == 409
     assert client.post("/api/runs?region=mars", auth=auth, headers=SAME_ORIGIN).status_code == 422
+
+
+def test_broken_seed_is_a_500_without_side_effects(client, auth, monkeypatch) -> None:
+    def broken(key: str):
+        raise ValueError("bad seed")
+
+    monkeypatch.setattr("app.core.regions.default_polygon", broken)
+    response = select(client, auth, "kaunas")
+    assert response.status_code == 500 and "seed" in response.json()["detail"].lower()
+    monkeypatch.undo()
+    by_key = regions(client, auth)
+    assert not by_key["kaunas"]["active"] and not by_key["kaunas"]["has_area"]
+    assert by_key["palanga"]["selected"]  # selection did not move
+
+
+def test_all_seed_files_are_validated_at_startup(settings, monkeypatch) -> None:
+    from app.core import regions as core_regions
+    from app.main import create_app
+
+    real = core_regions.default_polygon
+
+    def broken(key: str):
+        if key == "vilnius":
+            raise FileNotFoundError("vilnius.geojson")
+        return real(key)
+
+    monkeypatch.setattr(core_regions, "default_polygon", broken)
+    with pytest.raises(RuntimeError, match="vilnius"):
+        with TestClient(create_app(settings)):
+            pass

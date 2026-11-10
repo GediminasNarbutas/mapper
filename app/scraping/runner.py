@@ -24,7 +24,7 @@ import httpx
 from app.core.dedupe import link_strength
 from app.core.geo import Ring, point_in_polygon, validate_polygon
 from app.core.notify import Notifier
-from app.core.regions import nearest_region, region_of_text
+from app.core.regions import REGIONS, geocode_box, nearest_region, region_of_text
 from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.db.connection import connect, migrate
@@ -90,6 +90,7 @@ class SourceResult:
     price_changed: int = 0
     removed: int = 0
     error: str | None = None
+    complete: bool = False  # every start URL was crawled to its end (removals were judged)
 
 
 @dataclass
@@ -267,6 +268,22 @@ def _detail_due(existing: Any) -> bool:
     return datetime.now(UTC) - when >= DETAIL_REFETCH_AFTER
 
 
+def _region_to_keep(existing: Any, region: str | None) -> str | None:
+    """Two region searches can both list a place near their border. A row whose exact coordinates
+    lie inside its current region's box keeps that region instead of flipping to whichever
+    search saw it last. Returns the region to keep, or None to take the new one."""
+    if existing is None or region is None:
+        return None
+    current = existing["region"]
+    if current is None or current == region or current not in REGIONS:
+        return None
+    if existing["geo_precision"] != "exact" or existing["lat"] is None or existing["lon"] is None:
+        return None
+    lat_min, lat_max, lon_min, lon_max = geocode_box(current)
+    inside = lat_min <= existing["lat"] <= lat_max and lon_min <= existing["lon"] <= lon_max
+    return current if inside else None
+
+
 def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: SourceResult) -> None:
     existing = repo.get_listing(ctx.conn, raw.source, raw.source_id)
     detail_fetched_at = existing["detail_fetched_at"] if existing is not None else None
@@ -295,6 +312,16 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
 
     if ctx.region is None:  # the detail page may have brought a better address
         raw.region = region_of_text(raw.address, raw.title)
+    kept = _region_to_keep(existing, raw.region)
+    if kept is not None:
+        logger.info(
+            "event=region_kept source=%s id=%s kept=%s seen_in=%s",
+            raw.source,
+            raw.source_id,
+            kept,
+            raw.region,
+        )
+        raw.region = kept
     region = raw.region
 
     geo = ctx.geocoder.resolve(raw)
@@ -397,7 +424,7 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
         url: str | None = start_url
         pages = 0
         while url:
-            if pages >= ctx.settings.scrape_max_pages:
+            if pages >= ctx.settings.max_pages_for(ctx.region):
                 logger.warning("page cap reached source=%s url=%s", source.name, start_url)
                 complete = False
                 break
@@ -427,6 +454,7 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
         # A Palanga search normally has results; none at all smells like a soft block
         # (empty shell page, changed markup). Do not count anything as removed.
         raise SiteBlocked("no listings found on any results page")
+    res.complete = complete
     if complete:
         # Scoped to this job's region (None = the whole national crawl): listings of a region
         # that was not searched, e.g. an inactive one, are never judged by this run.
@@ -560,8 +588,11 @@ def run_scrape(
         geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
         run_id = repo.create_run(conn, trigger)
         result.run_id = run_id
-        active = regions if regions is not None else repo.active_regions(conn)
-        ctx = _Context(settings, conn, fetcher, geocoder, http, result, active=set(active))
+        db_active = repo.active_regions(conn)
+        # `regions` only limits which jobs run; alerts follow what the user watches (the DB's
+        # active regions), so a one-region manual run still reports a listing of another one.
+        active = regions if regions is not None else db_active
+        ctx = _Context(settings, conn, fetcher, geocoder, http, result, active=set(db_active))
         logger.info("event=run_plan regions=%s", ",".join(active))
         # (source, region) jobs, sources outermost so one site's pages stay together and the
         # per-site rate limit is shared. A region-agnostic source is ONE job with region None.

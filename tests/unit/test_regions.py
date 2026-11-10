@@ -45,6 +45,15 @@ def test_keys_and_aliases() -> None:
         ("Klaipėdos pl., Palanga", "palanga"),  # a street named after Klaipėda
         ("Svencelė, Klaipėdos r.", None),  # district, not the city
         ("Kauno r., Garliava", None),
+        ("Namas Klaipėdos rajone", None),
+        ("Kauno rajone, Garliava", None),
+        ("Klaipėdos raj.", None),
+        ("Vilniaus apskr.", None),
+        ("Kauno apskritis", None),
+        ("Klaipėdos sav.", None),
+        ("Šiaulių seniūnija", None),
+        ("Panevėžio sen.", None),
+        ("Nida, Neringos sav.", "neringa"),
         (None, None),
     ],
 )
