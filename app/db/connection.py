@@ -8,7 +8,7 @@ MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 def connect(db_path: Path) -> sqlite3.Connection:
     # check_same_thread=False: FastAPI runs sync routes in a thread pool.
-    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")

@@ -13,7 +13,12 @@ TEST_PASSWORD = "test-password-123"  # noqa: S105 - test credential, not a real 
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return Settings(app_user=TEST_USER, app_password=TEST_PASSWORD, data_dir=tmp_path / "data")
+    return Settings(
+        app_user=TEST_USER,
+        app_password=TEST_PASSWORD,
+        data_dir=tmp_path / "data",
+        scheduler_enabled=False,  # tests must never start the cron thread
+    )
 
 
 @pytest.fixture

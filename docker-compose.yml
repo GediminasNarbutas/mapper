@@ -7,6 +7,12 @@ services:
     environment:
       # Always /app/data inside the container, whatever DATA_DIR says in .env.
       DATA_DIR: /app/data
+      # The container uid (PUID, default 99) has no home directory; Chromium needs a writable
+      # HOME for its config/cache. Kept inside the data volume (the only writable path).
+      HOME: /app/data/home
+      # Optional politeness caps, e.g. for a quick smoke test: SCRAPE_MAX_PAGES=1 docker compose up
+      SCRAPE_MAX_PAGES: ${SCRAPE_MAX_PAGES:-20}
+      SCRAPE_MAX_DETAILS: ${SCRAPE_MAX_DETAILS:-100}
     # Run as PUID:PGID directly (works with cap_drop ALL; no chown/gosu step needed).
     # Defaults match Unraid (nobody:users). On Linux hosts the data directory must be
     # writable by this uid/gid; see docs/DEPLOYMENT.md (M10).

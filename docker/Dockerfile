@@ -13,7 +13,11 @@ ENV UV_PYTHON_DOWNLOADS=never \
     UV_COMPILE_BYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    IN_CONTAINER=1
+# IN_CONTAINER=1 makes app/scraping/browser.py start Chromium without its own sandbox: the
+# hardened container (non-root uid, cap_drop ALL, no user namespaces) cannot create one, and the
+# container itself is the isolation boundary there.
 
 # Dependencies first so this layer is cached until the lock file changes.
 COPY pyproject.toml uv.lock .python-version ./

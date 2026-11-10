@@ -1,0 +1,161 @@
+from collections.abc import Iterator
+
+import httpx
+import pytest
+
+from app.db.connection import connect, migrate
+from app.scraping.base import RawListing
+from app.scraping.geocode import USER_AGENT, Geocoder, settlement_centroid
+
+
+@pytest.fixture
+def conn(tmp_path) -> Iterator:
+    c = connect(tmp_path / "t.db")
+    migrate(c)
+    yield c
+    c.close()
+
+
+def listing(**kw) -> RawListing:
+    base = {
+        "source": "s",
+        "source_id": "1",
+        "url": "https://s.lt/1",
+        "title": "Butas Palangoje",
+        "type": "apartment",
+    }
+    return RawListing(**{**base, **kw})
+
+
+class Nominatim:
+    """httpx MockTransport handler that records requests and answers from a script."""
+
+    def __init__(self, answers: list) -> None:
+        self.answers = list(answers)
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(200, json=answer)
+
+
+def geocoder(conn, handler, times=None) -> Geocoder:
+    ticks = iter(times) if times else None
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), headers={"User-Agent": USER_AGENT}
+    )
+    sleeps: list[float] = []
+    g = Geocoder(
+        conn,
+        client,
+        clock=(lambda: next(ticks)) if ticks else (lambda: 0.0),
+        sleep=sleeps.append,
+    )
+    g.sleeps = sleeps  # type: ignore[attr-defined]
+    return g
+
+
+def hit(lat: float = 55.97, lon: float = 21.08) -> list:
+    return [{"lat": str(lat), "lon": str(lon)}]
+
+
+def test_embedded_coordinates_win_without_any_request(conn) -> None:
+    handler = Nominatim([])
+    result = geocoder(conn, handler).resolve(listing(lat=55.9, lon=21.0, address="Some g."))
+    assert result == (55.9, 21.0, "exact")
+    assert handler.requests == []
+
+
+def test_nominatim_used_when_no_coordinates(conn) -> None:
+    handler = Nominatim([hit()])
+    result = geocoder(conn, handler).resolve(listing(address="Vaivorykštės g., Palanga"))
+    assert result == (55.97, 21.08, "geocoded")
+    request = handler.requests[0]
+    assert request.url.params["format"] == "jsonv2"
+    assert request.url.params["countrycodes"] == "lt"
+    assert request.url.params["limit"] == "1"
+    assert request.url.params["q"] == "Vaivorykštės g., Palanga"
+    assert request.headers["user-agent"] == "mapper-local/1.0"
+
+
+def test_hit_is_cached_across_geocoder_instances(conn) -> None:
+    first = Nominatim([hit()])
+    geocoder(conn, first).resolve(listing(address="X g., Palanga"))
+    second = Nominatim([])  # would fail with IndexError if called
+    result = geocoder(conn, second).resolve(listing(address="x g., palanga"))  # case-insensitive
+    assert result == (55.97, 21.08, "geocoded")
+    assert second.requests == []
+
+
+def test_miss_is_cached_and_falls_back_to_centroid(conn) -> None:
+    handler = Nominatim([[]])
+    g = geocoder(conn, handler)
+    first = g.resolve(listing(address="Nera g., Šventoji, Palanga"))
+    second = g.resolve(listing(address="Nera g., Šventoji, Palanga"))
+    assert first is not None and first[2] == "approx"
+    assert second == first
+    assert len(handler.requests) == 1  # the miss was remembered
+    row = conn.execute("SELECT lat, lon FROM geocode_cache").fetchone()
+    assert row["lat"] is None
+
+
+def test_http_error_is_not_cached(conn) -> None:
+    handler = Nominatim([httpx.ConnectError("down"), hit()])
+    g = geocoder(conn, handler)
+    first = g.resolve(listing(address="A g., Palanga"))
+    assert first is not None and first[2] == "approx"
+    assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0
+    assert g.resolve(listing(address="A g., Palanga")) == (55.97, 21.08, "geocoded")
+
+
+def test_hit_far_from_palanga_is_treated_as_miss(conn) -> None:
+    handler = Nominatim([hit(54.69, 25.28)])  # a namesake street in Vilnius
+    result = geocoder(conn, handler).resolve(listing(address="Vytauto g., Palanga"))
+    assert result is not None and result[2] == "approx"
+
+
+def test_requests_are_spaced_at_least_one_second(conn) -> None:
+    handler = Nominatim([hit(), hit()])
+    # clock readings: stamp #1, check #2 (0.2s later), stamp #2
+    g = geocoder(conn, handler, times=[10.0, 10.2, 11.0])
+    g.resolve(listing(address="A g., Palanga"))
+    g.resolve(listing(address="B g., Palanga"))
+    assert g.sleeps == [pytest.approx(0.8)]  # type: ignore[attr-defined]
+
+
+def test_nothing_known_returns_none(conn) -> None:
+    handler = Nominatim([[]])
+    result = geocoder(conn, handler).resolve(listing(title="Butas", address="Kaunas"))
+    assert result is None
+
+
+def test_no_address_skips_nominatim(conn) -> None:
+    handler = Nominatim([])
+    result = geocoder(conn, handler).resolve(listing(address=None))
+    assert result is not None and result[2] == "approx"  # title says Palangoje
+    assert handler.requests == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_lat_range"),
+    [
+        ("Šventojoje", (56.0, 56.05)),
+        ("SVENTOJI", (56.0, 56.05)),
+        ("Kunigiškėse, Palangoje", (55.95, 55.99)),  # village beats municipality
+        ("Monciškėse", (55.95, 55.98)),
+        ("Palangoje", (55.9, 55.93)),
+        ("Nemirsetoje", (55.99, 56.0)),
+        ("Būtingėje", (56.05, 56.08)),
+    ],
+)
+def test_settlement_centroids_match_declined_names(text, expected_lat_range) -> None:
+    point = settlement_centroid(text)
+    assert point is not None
+    assert expected_lat_range[0] <= point[0] <= expected_lat_range[1]
+
+
+def test_unknown_settlement_has_no_centroid() -> None:
+    assert settlement_centroid("Vilnius", None) is None

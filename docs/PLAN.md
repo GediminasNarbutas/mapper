@@ -79,13 +79,13 @@ These need you. Claude verifies each one at the start of M1 and stops if any is 
 - **Review:** `ecc:python-reviewer`; UI check with `ecc:browser-qa`
 
 ## M3 — Scraping framework + first source end-to-end (domoplius.lt)
-- [ ] `scraping/base.py`: `Source` protocol (`name`, `search_urls(area, types)`, `parse_list(html)`, `parse_detail(html)`), `RawListing` dataclass
-- [ ] `scraping/browser.py`: persistent context per site, rate limiter with jitter, block detection (status codes, challenge markers, empty page)
-- [ ] `scraping/geocode.py`: embedded coords → Nominatim (1 rps, cache) → centroid, precision flag
-- [ ] `scraping/runner.py`: run all enabled sources sequentially; upsert; price_history; removed detection (2 successful runs); thumbnail download; polygon flag; `runs`/`run_sources` log
-- [ ] `scheduler.py`: daily cron from `SCRAPE_CRON`; `POST /api/runs` "scrape now" (single-flight lock)
-- [ ] `sources/domoplius.py` + fixtures + parser tests (TDD) + live smoke test
-- [ ] `docs/adding-a-source.md` (the template every later source follows)
+- [x] `scraping/base.py`: `Source` protocol (`name`, `search_urls(area, types)`, `parse_list(html)`, `parse_detail(html)`), `RawListing` dataclass
+- [x] `scraping/browser.py`: persistent context per site, rate limiter with jitter, block detection (status codes, challenge markers, empty page)
+- [x] `scraping/geocode.py`: embedded coords → Nominatim (1 rps, cache) → centroid, precision flag
+- [x] `scraping/runner.py`: run all enabled sources sequentially; upsert; price_history; removed detection (2 successful runs); thumbnail download; polygon flag; `runs`/`run_sources` log
+- [x] `scheduler.py`: daily cron from `SCRAPE_CRON`; `POST /api/runs` "scrape now" (single-flight lock)
+- [x] `sources/domoplius.py` + fixtures + parser tests (TDD) + live smoke test
+- [x] `docs/adding-a-source.md` (the template every later source follows)
 - **Acceptance:** fixture tests green; one live run stores ≥1 domoplius listing inside the polygon with coords, price and thumbnail; re-run doesn't create duplicates
 - **Review:** `ecc:python-reviewer`, `ecc:code-reviewer`
 

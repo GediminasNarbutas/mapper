@@ -42,6 +42,7 @@ def server(tmp_path: Path) -> Iterator[str]:
         "APP_USER": USER,
         "APP_PASSWORD": PASSWORD,
         "DATA_DIR": str(tmp_path / "data"),
+        "SCHEDULER_ENABLED": "false",  # no cron thread in browser tests
     }
     # cwd=tmp_path so a developer's real .env in the repo is never picked up.
     proc = subprocess.Popen(  # noqa: S603 - fixed argument list

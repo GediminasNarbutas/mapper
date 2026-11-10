@@ -10,10 +10,11 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import area, health
+from app.api import area, health, runs
 from app.core.geo import ring_to_geojson, validate_polygon
 from app.db import repo
 from app.db.connection import connect, migrate
+from app.scheduler import create_scheduler
 from app.security import install_security
 from app.settings import Settings, load_settings
 
@@ -43,9 +44,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         migrate(conn)
         seed_default_area(conn)
         app.state.db = conn
+        # No run can be alive at startup; close rows a killed process left at 'running'.
+        repo.fail_stale_runs(conn)
+        scheduler = create_scheduler(settings) if settings.scheduler_enabled else None
+        if scheduler is not None:
+            scheduler.start()
         try:
             yield
         finally:
+            if scheduler is not None:
+                scheduler.shutdown(wait=False)
             conn.close()
 
     # No interactive docs: smaller attack surface, and nobody needs them on a private tool.
@@ -56,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_security(app, settings)
     app.include_router(health.router)
     app.include_router(area.router)
+    app.include_router(runs.router)
     # Covered by the security middleware like every other route (auth required).
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 

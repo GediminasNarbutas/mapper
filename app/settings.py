@@ -37,7 +37,15 @@ class Settings:
     app_password: str
     data_dir: Path
     discord_webhook_url: str = ""
-    scrape_cron: str = "0 7 * * *"
+    scrape_cron: str = "0 4 * * *"
+    tz: str = "Europe/Vilnius"
+    # Enabled source names; empty means "every implemented source".
+    sources: tuple[str, ...] = ()
+    scheduler_enabled: bool = True
+    # Politeness caps per source and run. A first run on a big site converges over a few days
+    # instead of hammering it: detail pages are only fetched for listings without exact coords.
+    scrape_max_pages: int = 20
+    scrape_max_details: int = 100
     captcha_timeout_min: int = 15
 
     @property
@@ -56,12 +64,23 @@ class Settings:
     def logs_dir(self) -> Path:
         return self.data_dir / "logs"
 
+    @property
+    def home_dir(self) -> Path:
+        # HOME of the container user (see docker-compose.yml); unused outside Docker.
+        return self.data_dir / "home"
+
     def __repr__(self) -> str:
         # Custom repr so secrets (password, webhook URL) never reach logs or tracebacks.
         return f"Settings(app_user={self.app_user!r}, data_dir={str(self.data_dir)!r}, ...)"
 
     def ensure_dirs(self) -> None:
-        for d in (self.data_dir, self.browser_dir, self.thumbnails_dir, self.logs_dir):
+        for d in (
+            self.data_dir,
+            self.browser_dir,
+            self.thumbnails_dir,
+            self.logs_dir,
+            self.home_dir,
+        ):
             d.mkdir(parents=True, exist_ok=True)
 
 
@@ -89,11 +108,24 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
     except ValueError as exc:
         raise SettingsError("CAPTCHA_TIMEOUT_MIN must be an integer") from exc
 
+    def int_setting(name: str, default: int) -> int:
+        try:
+            return int(environ.get(name, str(default)))
+        except ValueError as exc:
+            raise SettingsError(f"{name} must be an integer") from exc
+
+    source_names = tuple(n.strip() for n in environ.get("SOURCES", "").split(",") if n.strip())
     return Settings(
         app_user=user,
         app_password=password,
         data_dir=Path(environ.get("DATA_DIR", "./data")),
         discord_webhook_url=environ.get("DISCORD_WEBHOOK_URL", ""),
-        scrape_cron=environ.get("SCRAPE_CRON", "0 7 * * *"),
+        scrape_cron=environ.get("SCRAPE_CRON", "0 4 * * *"),
+        tz=environ.get("TZ", "Europe/Vilnius"),
+        sources=source_names,
+        scheduler_enabled=environ.get("SCHEDULER_ENABLED", "true").strip().lower()
+        not in ("0", "false", "no", "off"),
+        scrape_max_pages=int_setting("SCRAPE_MAX_PAGES", 20),
+        scrape_max_details=int_setting("SCRAPE_MAX_DETAILS", 100),
         captcha_timeout_min=captcha_timeout,
     )

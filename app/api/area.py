@@ -30,10 +30,8 @@ def _save(conn: sqlite3.Connection, geojson: Any) -> dict[str, Any]:
     except InvalidPolygon as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     # Store our own normalized geometry (closed ring, floats only), never the raw client JSON.
-    area_id = repo.insert_default_area(conn, json.dumps(ring_to_geojson(ring)))
-    row = repo.get_area(conn, area_id)
-    if row is None:  # cannot happen right after an INSERT
-        raise RuntimeError("saved area not found")
+    # Also refreshes listings.in_polygon (a cache of "inside the default area").
+    row = repo.save_default_area(conn, json.dumps(ring_to_geojson(ring)), ring)
     return _as_response(row)
 
 

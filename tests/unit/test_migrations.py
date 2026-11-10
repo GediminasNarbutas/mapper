@@ -23,10 +23,10 @@ def table_names(conn: sqlite3.Connection) -> set[str]:
 
 def test_migrations_are_idempotent(tmp_path: Path) -> None:
     conn = connect(tmp_path / "t.db")
-    assert migrate(conn) == ["001_init.sql"]
+    assert migrate(conn) == ["001_init.sql", "002_scraping.sql"]
     assert migrate(conn) == []  # second run applies nothing
     assert TABLES <= table_names(conn)
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2
 
 
 def test_connection_pragmas(tmp_path: Path) -> None:

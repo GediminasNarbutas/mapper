@@ -1,0 +1,374 @@
+"""Runs one scrape across all enabled sources and records the outcome.
+
+Everything here executes in ONE worker thread (see start_background): it owns its own SQLite
+connection (WAL lets it write while the API reads) and its own Playwright browser.
+
+Per source, sequentially: fetch search pages -> parse -> (detail page for coordinates, only if
+needed) -> geocode -> upsert -> thumbnail. A failing or blocked source is recorded and the
+remaining sources still run.
+"""
+
+import json
+import logging
+import re
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from app.core.geo import Ring, point_in_polygon, validate_polygon
+from app.db import repo
+from app.db.connection import connect, migrate
+from app.scraping.base import LISTING_TYPES, RawListing, Source
+from app.scraping.browser import BrowserFetcher, SiteBlocked
+from app.scraping.geocode import USER_AGENT, Geocoder
+from app.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+# A listing must be missing from this many consecutive successful runs to count as removed.
+MISS_LIMIT = 2
+THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+THUMBNAIL_EXTENSIONS = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/avif": "avif",
+}
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")  # becomes part of a file name
+ERROR_MAX_CHARS = 300
+
+# Fields compared to decide whether an existing listing was "updated".
+_TRACKED = (
+    "url", "title", "type", "price", "area_m2", "plot_ares", "rooms", "address", "lat", "lon",
+)  # fmt: skip
+
+
+@dataclass
+class ListingEvent:
+    """A listing worth telling the user about (M5 turns these into notifications)."""
+
+    listing_id: int
+    source: str
+    source_id: str
+    url: str
+    title: str
+    type: str
+    price: int | None
+    old_price: int | None = None  # set for price drops
+
+
+@dataclass
+class SourceResult:
+    name: str
+    status: str = "ok"  # ok / blocked / failed
+    found: int = 0
+    new: int = 0
+    updated: int = 0
+    price_changed: int = 0
+    removed: int = 0
+    error: str | None = None
+
+
+@dataclass
+class RunResult:
+    run_id: int
+    status: str  # ok / partial / failed
+    sources: list[SourceResult] = field(default_factory=list)
+    new_in_polygon: list[ListingEvent] = field(default_factory=list)
+    price_drops: list[ListingEvent] = field(default_factory=list)  # in polygon, price went down
+
+
+# ---- single-flight + background start (shared by the API and the scheduler) ---------------
+
+_run_lock = threading.Lock()
+
+
+def is_running() -> bool:
+    return _run_lock.locked()
+
+
+def start_background(settings: Settings, trigger: str) -> bool:
+    """Start a run in a new worker thread. False if one is already running (single flight)."""
+    if not _run_lock.acquire(blocking=False):
+        return False
+
+    def work() -> None:
+        # Imported here: the sources package imports parsers, which tests of this module
+        # do not need.
+        from app.scraping.sources import enabled_sources
+
+        try:
+            run_scrape(settings, enabled_sources(settings), trigger)
+        except Exception:
+            logger.exception("scrape run crashed")
+        finally:
+            _run_lock.release()
+
+    threading.Thread(target=work, name="scrape-run", daemon=True).start()
+    return True
+
+
+# ---- helpers -------------------------------------------------------------------------------
+
+
+def _short_error(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"[:ERROR_MAX_CHARS]
+
+
+def _on_domain(url: str, domain: str) -> bool:
+    """Only follow https links on the source's own domain (listing URLs come from scraped HTML)."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    return parts.scheme == "https" and (host == domain or host.endswith("." + domain))
+
+
+def download_thumbnail(
+    client: httpx.Client, url: str, thumbnails_dir: Path, source: str, source_id: str
+) -> str | None:
+    """Download an image once to <thumbnails_dir>/<source>/<source_id>.<ext>.
+
+    Returns the path relative to thumbnails_dir, or None. No resizing (no image library is
+    approved): the caller passes the site's own thumbnail-sized URL, and we cap the size.
+    """
+    if not _SAFE_ID.match(source_id) or not _SAFE_ID.match(source):
+        return None
+    if urlsplit(url).scheme != "https":
+        return None
+    try:
+        with client.stream("GET", url) as response:
+            content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+            ext = THUMBNAIL_EXTENSIONS.get(content_type)
+            if response.status_code != 200 or ext is None:
+                return None
+            declared = response.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > THUMBNAIL_MAX_BYTES:
+                return None
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data.extend(chunk)
+                if len(data) > THUMBNAIL_MAX_BYTES:
+                    return None
+    except httpx.HTTPError as exc:
+        logger.info("thumbnail download failed source=%s id=%s error=%s", source, source_id, exc)
+        return None
+    target = thumbnails_dir / source / f"{source_id}.{ext}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".part")
+    tmp.write_bytes(bytes(data))
+    tmp.replace(target)  # atomic, so a crash never leaves a truncated image behind
+    return f"{source}/{source_id}.{ext}"
+
+
+@dataclass
+class _Context:
+    """What one source run needs; bundled so helpers take one argument."""
+
+    settings: Settings
+    conn: Any
+    fetcher: Any
+    geocoder: Any
+    http: httpx.Client
+    ring: Ring | None
+    result: RunResult
+    details_used: int = 0  # detail pages fetched so far for the current source
+
+
+def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: SourceResult) -> None:
+    existing = repo.get_listing(ctx.conn, raw.source, raw.source_id)
+
+    if raw.lat is None and existing is not None and existing["geo_precision"] == "exact":
+        raw.lat, raw.lon = existing["lat"], existing["lon"]  # coordinates never change; reuse
+    elif (
+        raw.lat is None
+        and hasattr(source, "parse_detail")
+        and ctx.details_used < ctx.settings.scrape_max_details
+    ):
+        raw = _with_detail(ctx, source, raw)
+
+    geo = ctx.geocoder.resolve(raw)
+    if geo is not None:
+        lat, lon, precision = geo
+    elif existing is not None:
+        lat, lon, precision = existing["lat"], existing["lon"], existing["geo_precision"]
+    else:
+        lat = lon = precision = None
+    in_polygon = None
+    if lat is not None and lon is not None and ctx.ring is not None:
+        in_polygon = int(point_in_polygon(lon, lat, ctx.ring))
+
+    thumbnail = existing["thumbnail_path"] if existing is not None else None
+    if thumbnail is not None and not (ctx.settings.thumbnails_dir / thumbnail).is_file():
+        thumbnail = None  # file vanished (volume wiped): fetch again
+    if thumbnail is None and raw.thumbnail_url:
+        thumbnail = download_thumbnail(
+            ctx.http, raw.thumbnail_url, ctx.settings.thumbnails_dir, raw.source, raw.source_id
+        )
+
+    values: dict[str, Any] = {
+        "source": raw.source,
+        "source_id": raw.source_id,
+        "url": raw.url,
+        "title": raw.title,
+        "type": raw.type,
+        "price": raw.price_eur,
+        "area_m2": raw.area_m2,
+        "plot_ares": raw.plot_ares,
+        "rooms": raw.rooms,
+        "address": raw.address,
+        "lat": lat,
+        "lon": lon,
+        "geo_precision": precision,
+        "thumbnail_path": thumbnail,
+        "in_polygon": in_polygon,
+    }
+    event = ListingEvent(0, raw.source, raw.source_id, raw.url, raw.title, raw.type, raw.price_eur)
+
+    if existing is None:
+        event.listing_id = repo.insert_listing(ctx.conn, values)
+        res.new += 1
+        if in_polygon == 1:
+            ctx.result.new_in_polygon.append(event)
+        return
+
+    event.listing_id = existing["id"]
+    old_price = existing["price"]
+    price_differs = raw.price_eur is not None and raw.price_eur != old_price
+    repo.update_listing(ctx.conn, existing["id"], values, raw.price_eur if price_differs else None)
+    if any(values[k] != existing[k] for k in _TRACKED):
+        res.updated += 1
+    if price_differs and old_price is not None:
+        res.price_changed += 1
+        if raw.price_eur < old_price and in_polygon == 1:
+            event.old_price = old_price
+            ctx.result.price_drops.append(event)
+
+
+def _with_detail(ctx: _Context, source: Source, raw: RawListing) -> RawListing:
+    """Fetch the detail page for coordinates. A block aborts the source; any other problem
+    only costs this listing its exact position (it falls back to geocoding)."""
+    ctx.details_used += 1
+    if not _on_domain(raw.url, source.domain):
+        logger.warning("detail skipped, url not on %s: %s", source.domain, raw.url)
+        return raw
+    try:
+        page = ctx.fetcher.fetch(source.name, raw.url)
+        return source.parse_detail(page.html, raw)  # type: ignore[attr-defined]
+    except SiteBlocked:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one bad detail page must not sink the source
+        logger.warning("detail failed source=%s id=%s error=%s", raw.source, raw.source_id, exc)
+        return raw
+
+
+def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
+    seen: set[str] = set()
+    complete = True  # False when we stopped early; then "not seen" proves nothing
+    ctx.details_used = 0
+
+    for start_url in source.search_urls(LISTING_TYPES):
+        url: str | None = start_url
+        pages = 0
+        while url:
+            if pages >= ctx.settings.scrape_max_pages:
+                logger.warning("page cap reached source=%s url=%s", source.name, start_url)
+                complete = False
+                break
+            page = ctx.fetcher.fetch(source.name, url)
+            pages += 1
+            listings, next_url = source.parse_list(page.html, page.url)
+            fresh = [item for item in listings if item.source_id not in seen]
+            if not fresh:  # empty page, or the site repeated itself: nothing more to learn
+                break
+            for raw in fresh:
+                seen.add(raw.source_id)
+                _process_listing(ctx, source, raw, res)
+            url = next_url
+
+    res.found = len(seen)
+    if not seen:
+        # A Palanga search normally has results; none at all smells like a soft block
+        # (empty shell page, changed markup). Do not count anything as removed.
+        raise SiteBlocked("no listings found on any results page")
+    if complete:
+        res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT)
+
+
+def _run_source(ctx: _Context, source: Source, run_id: int) -> SourceResult:
+    res = SourceResult(name=source.name)
+    run_source_id = repo.create_run_source(ctx.conn, run_id, source.name)
+    try:
+        _scrape_source(ctx, source, res)
+    except SiteBlocked as exc:
+        res.status, res.error = "blocked", exc.reason[:ERROR_MAX_CHARS]
+        logger.warning("source blocked source=%s reason=%s", source.name, exc.reason)
+    except Exception as exc:  # noqa: BLE001 - isolate failures between sources
+        res.status, res.error = "failed", _short_error(exc)
+        logger.exception("source failed source=%s", source.name)
+    repo.finish_run_source(
+        ctx.conn,
+        run_source_id,
+        status=res.status,
+        found=res.found,
+        new_count=res.new,
+        updated=res.updated,
+        price_changed=res.price_changed,
+        removed=res.removed,
+        error=res.error,
+    )
+    logger.info(
+        "source done source=%s status=%s found=%d new=%d updated=%d price_changed=%d removed=%d",
+        source.name, res.status, res.found, res.new, res.updated, res.price_changed, res.removed,
+    )  # fmt: skip
+    return res
+
+
+def run_scrape(
+    settings: Settings,
+    sources: list[Source],
+    trigger: str,
+    *,
+    fetcher: Any = None,
+    geocoder: Any = None,
+    http_client: httpx.Client | None = None,
+) -> RunResult:
+    """Run every source once. `fetcher` / `geocoder` / `http_client` are injectable for tests;
+    by default they are the real browser, Nominatim geocoder and an httpx client."""
+    settings.ensure_dirs()
+    conn = connect(settings.db_path)
+    migrate(conn)
+    own_fetcher = fetcher is None
+    own_http = http_client is None
+    http = http_client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
+    fetcher = fetcher or BrowserFetcher(settings.browser_dir)  # starts Chromium lazily
+    geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
+    run_id = repo.create_run(conn, trigger)
+    result = RunResult(run_id=run_id, status="failed")
+    try:
+        area = repo.get_default_area(conn)
+        ring = validate_polygon(json.loads(area["geojson"])) if area is not None else None
+        ctx = _Context(settings, conn, fetcher, geocoder, http, ring, result)
+        for source in sources:
+            result.sources.append(_run_source(ctx, source, run_id))
+        statuses = {s.status for s in result.sources}
+        if statuses <= {"ok"}:
+            result.status = "ok"
+        elif "ok" in statuses:
+            result.status = "partial"
+    finally:
+        # Close what we created; never leave the run row at 'running'.
+        if own_fetcher:
+            fetcher.close()
+        if own_http:
+            http.close()
+        repo.finish_run(conn, run_id, result.status)
+        conn.close()
+    logger.info(
+        "run done id=%d status=%s new_in_polygon=%d price_drops=%d",
+        run_id, result.status, len(result.new_in_polygon), len(result.price_drops),
+    )  # fmt: skip
+    return result
