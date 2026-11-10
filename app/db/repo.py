@@ -350,12 +350,22 @@ def _group_sources(conn: sqlite3.Connection) -> dict[int, list[str]]:
 # Read-only queries behind /api/listings. WHERE clauses are assembled from the fixed fragments
 # below and every value is a bound parameter; user input never becomes SQL text.
 
+# Effective "price alerts ignored": the listing itself, or any ACTIVE member of its group, has the
+# flag. Group ids are recomputed after every run, so this rule (rather than copying the flag
+# onto members) is what lets later members inherit it and survive id churn.
+_IGNORED_SQL = (
+    "(l.price_alerts_ignored_at IS NOT NULL OR (l.group_id IS NOT NULL AND EXISTS ("
+    "SELECT 1 FROM listings g WHERE g.group_id = l.group_id AND g.removed_at IS NULL"
+    " AND g.price_alerts_ignored_at IS NOT NULL)))"
+)
+
 # previous_price = the most recent history price that differs from the current one. Looking at
 # "differs from now" (not "the row before the last") makes 100 -> 90 -> 100 a non-drop.
 _UI_COLUMNS = (
-    "l.id, l.source, l.url, l.title, l.type, l.price, l.area_m2, l.plot_ares, l.rooms,"
+    "l.id, l.source, l.url, l.title, l.type, l.price, l.area_m2, l.plot_ares, l.rooms,"  # noqa: S608 - constant fragments only
     " l.address, l.lat, l.lon, l.geo_precision, l.thumbnail_path, l.first_seen, l.last_seen,"
     " l.removed_at, l.group_id,"
+    " " + _IGNORED_SQL + " AS price_alerts_ignored,"
     " (SELECT ph.price FROM price_history ph WHERE ph.listing_id = l.id AND ph.price != l.price"
     "  ORDER BY ph.id DESC LIMIT 1) AS previous_price"
 )
@@ -429,8 +439,13 @@ def list_listings(
         where.append("l.removed_at IS NOT NULL")
     elif not include_removed:
         where.append("l.removed_at IS NULL")
-    # previous_price is a computed column, so the price-drop test has to sit one level out.
-    outer = " WHERE previous_price > price" if status == "price_dropped" else ""
+    # previous_price / price_alerts_ignored are computed columns, so those tests sit one level out.
+    # ignored / not_ignored keep the default removed-exclusion above (include_removed adds them).
+    outer = {
+        "price_dropped": " WHERE previous_price > price",
+        "ignored": " WHERE price_alerts_ignored = 1",
+        "not_ignored": " WHERE price_alerts_ignored = 0",
+    }.get(status, "")
     sql = (
         f"SELECT * FROM (SELECT {_UI_COLUMNS} FROM listings l WHERE "  # noqa: S608
         + " AND ".join(where)
@@ -474,3 +489,37 @@ def get_listing_detail(conn: sqlite3.Connection, listing_id: int) -> dict[str, A
         "price_history": [dict(h) for h in history],
         "group": [dict(g) for g in group],
     }
+
+
+def set_price_alerts_ignored(conn: sqlite3.Connection, listing_id: int, ignored: bool) -> bool:
+    """Mute (or unmute) price-drop alerts for the listing's whole group, in one transaction.
+    Muting stamps the listing and every current group member (keeping older stamps); unmuting
+    clears all of them, so the effective flag really turns off. Returns False for an unknown id."""
+    with _area_write_lock, conn:
+        row = conn.execute("SELECT group_id FROM listings WHERE id = ?", (listing_id,)).fetchone()
+        if row is None:
+            return False
+        group_id = row["group_id"]
+        if ignored:
+            conn.execute(
+                "UPDATE listings SET price_alerts_ignored_at = COALESCE(price_alerts_ignored_at, ?)"
+                " WHERE id = ? OR (? IS NOT NULL AND group_id = ? AND removed_at IS NULL)",
+                (_now(), listing_id, group_id, group_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE listings SET price_alerts_ignored_at = NULL"
+                " WHERE id = ? OR (? IS NOT NULL AND group_id = ?)",
+                (listing_id, group_id, group_id),
+            )
+    return True
+
+
+def is_price_alerts_ignored(conn: sqlite3.Connection, listing_id: int) -> bool:
+    """Effective flag (own or any active group member's) for one listing."""
+    with _area_write_lock:
+        row = conn.execute(
+            f"SELECT {_IGNORED_SQL} AS ignored FROM listings l WHERE l.id = ?",  # noqa: S608
+            (listing_id,),
+        ).fetchone()
+    return bool(row["ignored"]) if row else False

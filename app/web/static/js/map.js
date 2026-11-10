@@ -36,7 +36,7 @@ window.mapperMarkers = (function () {
 
   // Look of a pin comes entirely from CSS classes (see app.css):
   // colour+shape = type, dashed hollow = approximate location, red badge = price drop,
-  // yellow ring = new since last visit, faded = removed.
+  // yellow ring = new since last visit, faded = removed, muted + bell badge = price alerts ignored.
   function iconFor(listing) {
     const classes = ["pin"];
     if (KNOWN_TYPES.includes(listing.type)) classes.push("pin-" + listing.type);
@@ -44,16 +44,25 @@ window.mapperMarkers = (function () {
     if (listing.price_dropped) classes.push("pin-drop");
     if (window.mapperVisit.isNew(listing)) classes.push("pin-new");
     if (listing.removed_at) classes.push("pin-removed");
+    // Badges are DOM nodes built with textContent; group_size is a server-side integer.
+    const badges = [];
     // A group of duplicates (same property on several sites) is one pin with a "×N" badge.
-    // The badge is a DOM node built with textContent; group_size is a server-side integer.
-    let badge = "";
     if (listing.group_size > 1) {
       classes.push("pin-group");
-      badge = el("span", "pin-count", "×" + listing.group_size);
+      badges.push(el("span", "pin-count", "×" + listing.group_size));
+    }
+    if (listing.price_alerts_ignored) {
+      classes.push("pin-muted");
+      badges.push(el("span", "pin-mute", "\u{1F515}"));
+    }
+    let badge = "";
+    if (badges.length > 0) {
+      badge = el("span", "pin-badges");
+      badge.append(...badges);
     }
     return L.divIcon({
       className: classes.join(" "),
-      html: badge, // empty or our own badge node: nothing scraped may ever go into a divIcon
+      html: badge, // empty or our own badge nodes: nothing scraped may ever go into a divIcon
       iconSize: [22, 22],
       iconAnchor: [11, 11],
     });
@@ -103,9 +112,42 @@ window.mapperMarkers = (function () {
     const meta = [listing.group_size > 1 ? listing.group_sources.join(", ") : listing.source];
     if (listing.geo_precision === "approx") meta.push("approximate location");
     if (listing.removed_at) meta.push("removed");
+    if (listing.price_alerts_ignored) meta.push("price alerts ignored");
     body.appendChild(el("div", "card-meta", meta.join(" · ")));
     card.appendChild(body);
     return card;
+  }
+
+  // "Ignore price alerts" / "Watch price alerts": mutes the whole duplicate group's price-drop
+  // Discord alerts. The button always shows the action it will perform; failures are shown
+  // under it and leave the state unchanged.
+  function buildAlertToggle(listing) {
+    const wrap = el("div", "card-alerts");
+    const button = el("button", "alert-toggle");
+    button.type = "button";
+    const error = el("div", "error alert-error");
+    error.setAttribute("role", "alert");
+    function paint() {
+      button.textContent = listing.price_alerts_ignored ? "Watch price alerts" : "Ignore price alerts";
+      button.title = listing.price_alerts_ignored
+        ? "Price-drop alerts are muted for this property. Click to turn them back on."
+        : "Stop price-drop Discord alerts for this property (all sites).";
+    }
+    paint();
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      error.textContent = "";
+      try {
+        await window.mapperAlerts.set(listing.id, !listing.price_alerts_ignored);
+        paint(); // the alerts-changed event has already updated listing
+      } catch (e) {
+        error.textContent = "Could not change alert setting: " + e.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    wrap.append(button, error);
+    return wrap;
   }
 
   function buildPopup(listing) {
@@ -115,6 +157,7 @@ window.mapperMarkers = (function () {
     const own = link(listing);
     if (own) links.appendChild(own);
     body.appendChild(links);
+    body.appendChild(buildAlertToggle(listing));
     const history = el("div", "card-history");
     body.appendChild(history);
 
@@ -143,7 +186,21 @@ window.mapperMarkers = (function () {
     return card;
   }
 
+  // The popup that is open right now (listing id), so a refetch can put it back: rebuilding the
+  // markers closes it, which would be jarring right after pressing a button inside it.
+  let openId = null;
+  let rebuilding = false;
+  map.on("popupopen", (event) => {
+    const source = event.popup && event.popup._source;
+    for (const [id, entry] of entries) if (entry.marker === source) openId = id;
+  });
+  map.on("popupclose", () => {
+    if (!rebuilding) openId = null;
+  });
+
   function setListings(listings) {
+    rebuilding = true;
+    map.closePopup(); // clearLayers alone can leave the old popup in the page
     cluster.clearLayers();
     entries.clear();
     const markers = [];
@@ -182,7 +239,22 @@ window.mapperMarkers = (function () {
       markers.push(marker);
     }
     cluster.addLayers(markers); // bulk add is much faster than one by one
+    rebuilding = false;
+    const reopen = openId === null ? null : entries.get(openId);
+    if (reopen && cluster.getVisibleParent(reopen.marker) === reopen.marker) {
+      reopen.marker.openPopup();
+    } else {
+      openId = null;
+    }
   }
+
+  // A toggle just succeeded: repaint that pin now (the refetch that follows is the truth).
+  document.addEventListener("mapper:alerts-changed", (event) => {
+    const entry = entries.get(event.detail.id);
+    if (!entry) return;
+    entry.listing.price_alerts_ignored = event.detail.ignored;
+    entry.marker.setIcon(iconFor(entry.listing));
+  });
 
   // Marker (or the cluster currently hiding it) gets a highlight class from a hovered list row.
   function highlight(id, on) {

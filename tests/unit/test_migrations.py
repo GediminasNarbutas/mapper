@@ -23,10 +23,15 @@ def table_names(conn: sqlite3.Connection) -> set[str]:
 
 def test_migrations_are_idempotent(tmp_path: Path) -> None:
     conn = connect(tmp_path / "t.db")
-    assert migrate(conn) == ["001_init.sql", "002_scraping.sql", "003_detail_fetched.sql"]
+    assert migrate(conn) == [
+        "001_init.sql",
+        "002_scraping.sql",
+        "003_detail_fetched.sql",
+        "004_price_alerts_ignored.sql",
+    ]
     assert migrate(conn) == []  # second run applies nothing
     assert TABLES <= table_names(conn)
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4
 
 
 def test_connection_pragmas(tmp_path: Path) -> None:
@@ -45,3 +50,13 @@ def test_listing_unique_per_source(tmp_path: Path) -> None:
     conn.execute(insert)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(insert)
+
+
+def test_price_alerts_ignored_column_exists_and_defaults_to_null(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    conn.execute(
+        "INSERT INTO listings (source, source_id, url, first_seen, last_seen)"
+        " VALUES ('s', '1', 'https://x', 't', 't')"
+    )
+    assert conn.execute("SELECT price_alerts_ignored_at FROM listings").fetchone()[0] is None

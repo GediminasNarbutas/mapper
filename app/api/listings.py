@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi import Path as PathParam
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from app.core.urls import is_https_on_domain
 from app.db import repo
@@ -22,7 +23,7 @@ MAX_PRICE = 10**10  # EUR; far above any listing, far below sqlite's integer lim
 MAX_AREA = 10**7  # m2 or ares
 
 ListingType = Literal["apartment", "house", "land"]
-Status = Literal["all", "new", "price_dropped", "removed"]
+Status = Literal["all", "new", "price_dropped", "removed", "not_ignored", "ignored"]
 SourceName = Annotated[str, Query(max_length=50)]
 
 router = APIRouter(prefix="/api")
@@ -74,6 +75,7 @@ def _public(row: dict[str, Any]) -> dict[str, Any]:
         "last_seen": row["last_seen"],
         "removed_at": row["removed_at"],
         "group_id": row["group_id"],
+        "price_alerts_ignored": bool(row["price_alerts_ignored"]),
     }
 
 
@@ -113,6 +115,9 @@ def list_listings(
 ) -> list[dict[str, Any]]:
     """Listings inside the current search area. Removed ones are hidden unless
     status=removed or include_removed=true.
+
+    status=ignored / not_ignored filter on the effective "price alerts ignored" flag (the listing
+    or any active member of its group has it); they keep the default removed-exclusion.
 
     With group_by (default) a group of duplicates is one item: its representative (among the
     members inside the area: best position precision, then oldest), plus group_size and
@@ -163,6 +168,23 @@ def get_listing(
         # Same listing from other sites (set by the dedupe pass after each run); includes itself.
         "group": [_public(g) for g in detail["group"]],
     }
+
+
+class PriceAlertsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ignored: StrictBool  # a real JSON true/false, not "yes" or 1
+
+
+@router.put("/listings/{listing_id}/price-alerts")
+def set_price_alerts(
+    request: Request,
+    listing_id: Annotated[int, PathParam(ge=1, le=MAX_DB_ID)],
+    body: PriceAlertsBody,
+) -> dict[str, Any]:
+    """Mute/unmute price-drop Discord alerts for the listing's whole duplicate group."""
+    if not repo.set_price_alerts_ignored(_db(request), listing_id, body.ignored):
+        raise HTTPException(status_code=404, detail="Unknown listing")
+    return {"id": listing_id, "price_alerts_ignored": body.ignored}
 
 
 @router.get("/sources")

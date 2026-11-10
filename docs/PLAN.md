@@ -169,5 +169,8 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - _No other blockers open._ (Resolved 2026-11-10: Docker Desktop installed; `.env` created.)
 - Pending user input: `DISCORD_WEBHOOK_URL`, `PUBLIC_BASE_URL`, `ALLOWED_HOSTS` in `.env` before deploying M5 (notifications are only logged until the webhook is set).
 
+## Post-release features
+- [x] Ignore price-change alerts per property group: migration `004_price_alerts_ignored.sql`, `PUT /api/listings/{id}/price-alerts`, `ignored`/`not_ignored` Show filters, runner skips price-drop notifications for ignored groups (new-listing alerts unaffected), popup button + list-row bell + muted style; unit + e2e tests green (2026-11-10). Live Discord check of the suppression still belongs in the manual checklist.
+
 ## Out of scope for v1 (candidates for v2)
 Rentals; Telegram/email notifications; GHCR images; multi-polygon search areas; mobile layout polish.

@@ -696,3 +696,50 @@ def test_price_drop_on_a_group_member_still_notifies(settings, conn) -> None:
     b.pages["https://fake.lt/search"] = ([raw("9", price=95_000)], None)
     result = go(settings, [b])
     assert [e.source for e in result.price_drops] == ["site_b"]
+
+
+# ---- ignored price alerts ------------------------------------------------------------------
+
+
+def test_price_drop_of_ignored_listing_is_suppressed_and_logged(settings, conn, caplog) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
+    go(settings, [a])
+    listing_id = row(conn, "1", "site_a")["id"]
+    assert repo.set_price_alerts_ignored(conn, listing_id, True)
+    a.pages["https://fake.lt/search"] = ([raw("1", price=90_000)], None)
+    with caplog.at_level("INFO"):
+        result = go(settings, [a])
+    assert result.price_drops == []
+    assert row(conn, "1", "site_a")["price"] == 90_000  # still tracked, only the alert is muted
+    expected = f"event=notify_suppressed reason=price_alerts_ignored listing_id={listing_id}"
+    assert expected in caplog.text
+
+
+def test_group_inherited_ignore_suppresses_drop_of_later_member(settings, conn) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
+    go(settings, [a])
+    repo.set_price_alerts_ignored(conn, row(conn, "1", "site_a")["id"], True)
+    b = FakeSource("site_b", {"https://fake.lt/search": ([raw("9")], None)})
+    go(settings, [b])  # joins a's group in this run
+    b.pages["https://fake.lt/search"] = ([raw("9", price=95_000)], None)
+    result = go(settings, [b])
+    assert result.price_drops == []
+
+
+def test_ignore_does_not_affect_new_alerts_or_other_drops(settings, conn) -> None:
+    a = FakeSource(
+        "site_a", {"https://fake.lt/search": ([raw("1"), raw("2", address="Kita g. 9")], None)}
+    )
+    go(settings, [a])
+    repo.set_price_alerts_ignored(conn, row(conn, "1", "site_a")["id"], True)
+    a.pages["https://fake.lt/search"] = (
+        [
+            raw("1", price=90_000),
+            raw("2", price=80_000, address="Kita g. 9"),
+            raw("3", address="Trecia g. 1"),
+        ],
+        None,
+    )
+    result = go(settings, [a])
+    assert [e.source_id for e in result.price_drops] == ["2"]
+    assert [e.source_id for e in result.new_in_polygon] == ["3"]

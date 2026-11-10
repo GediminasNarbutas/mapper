@@ -221,6 +221,21 @@ def _group_and_filter_events(conn: Any, result: RunResult) -> None:
     result.new_in_polygon = kept
 
 
+def _suppress_ignored_drops(conn: Any, result: RunResult) -> None:
+    """Drop price-drop events of listings whose price alerts are muted (the listing or any active
+    member of its group; groups are fresh at this point). New-listing alerts are unaffected."""
+    kept = []
+    for event in result.price_drops:
+        if repo.is_price_alerts_ignored(conn, event.listing_id):
+            logger.info(
+                "event=notify_suppressed reason=price_alerts_ignored listing_id=%d",
+                event.listing_id,
+            )
+            continue
+        kept.append(event)
+    result.price_drops = kept
+
+
 def _detail_due(existing: Any) -> bool:
     """True if the detail page was never fetched, or not within DETAIL_REFETCH_AFTER."""
     fetched = existing["detail_fetched_at"] if existing is not None else None
@@ -516,6 +531,10 @@ def run_scrape(
             _group_and_filter_events(conn, result)
         except Exception:  # noqa: BLE001 - a dedupe problem must not lose the run's results
             logger.exception("event=dedupe_failed")
+        try:
+            _suppress_ignored_drops(conn, result)
+        except Exception:  # noqa: BLE001 - on failure the alerts go out rather than get lost
+            logger.exception("event=ignore_filter_failed")
         statuses = {s.status for s in result.sources}
         if statuses <= {"ok"}:
             result.status = "ok"

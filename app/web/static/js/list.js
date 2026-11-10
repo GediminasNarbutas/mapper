@@ -40,6 +40,26 @@
     return fmt.el("td", className, text);
   }
 
+  // Bell button: ignore / watch price-drop alerts for the whole property. Its look and labels
+  // are set by paintToggle so a successful click can update it without rebuilding the table.
+  function paintToggle(button, ignored) {
+    button.textContent = ignored ? "\u{1F515}" : "\u{1F514}";
+    button.classList.toggle("is-muted", ignored);
+    const label = ignored ? "Watch price alerts (currently ignored)" : "Ignore price alerts";
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+
+  function alertCell(listing) {
+    const td = cell("", "col-alerts");
+    const button = fmt.el("button", "mute-btn");
+    button.type = "button";
+    button.dataset.alertId = String(listing.id);
+    paintToggle(button, !!listing.price_alerts_ignored);
+    td.appendChild(button);
+    return td;
+  }
+
   function render() {
     body.replaceChildren();
     for (const listing of sorted()) {
@@ -48,6 +68,7 @@
       if (window.mapperVisit.isNew(listing)) row.classList.add("row-new");
       if (listing.price_dropped) row.classList.add("row-drop");
       if (listing.removed_at) row.classList.add("row-removed");
+      if (listing.price_alerts_ignored) row.classList.add("row-muted");
       if (listing.id === selectedId) row.classList.add("selected");
       // The address as a hover hint; attributes are not parsed as HTML.
       const sites = listing.group_size > 1;
@@ -61,7 +82,8 @@
         cell(fmt.size(listing), "num"),
         cell(fmt.date(listing.first_seen)),
         cell(listing.type || ""),
-        cell(sites ? listing.group_size + " sites" : listing.source)
+        cell(sites ? listing.group_size + " sites" : listing.source),
+        alertCell(listing)
       );
       body.appendChild(row);
     }
@@ -107,7 +129,26 @@
     const row = event.target.closest("tr[data-id]");
     return row ? Number(row.dataset.id) : null;
   }
-  body.addEventListener("click", (event) => {
+  body.addEventListener("click", async (event) => {
+    const toggle = event.target.closest("button.mute-btn");
+    if (toggle) {
+      event.stopPropagation(); // the row's own click (open popup) is not wanted here
+      const id = Number(toggle.dataset.alertId);
+      const listing = listings.find((l) => l.id === id);
+      if (!listing) return;
+      toggle.disabled = true;
+      try {
+        await window.mapperAlerts.set(id, !listing.price_alerts_ignored);
+      } catch (e) {
+        toggle.title = "Could not change alert setting: " + e.message;
+        document.getElementById("filter-message").textContent =
+          "Could not change alert setting: " + e.message;
+      } finally {
+        toggle.disabled = false;
+        toggle.focus(); // keep keyboard users where they were
+      }
+      return;
+    }
     const id = idOf(event);
     if (id === null) return;
     select(id, false);
@@ -130,6 +171,16 @@
     listings = event.detail.listings;
     if (selectedId !== null && !listings.some((l) => l.id === selectedId)) selectedId = null;
     render();
+  });
+  // Immediate feedback after a toggle, in place (the refetch that follows rebuilds the table).
+  document.addEventListener("mapper:alerts-changed", (event) => {
+    const listing = listings.find((l) => l.id === event.detail.id);
+    if (!listing) return;
+    listing.price_alerts_ignored = event.detail.ignored;
+    const row = rowOf(listing.id);
+    if (!row) return;
+    row.classList.toggle("row-muted", event.detail.ignored);
+    paintToggle(row.querySelector("button.mute-btn"), event.detail.ignored);
   });
   document.addEventListener("mapper:marker-click", (event) => select(event.detail.id, true));
   document.addEventListener("mapper:marker-hover", (event) => {

@@ -44,6 +44,7 @@ def test_response_shape(client, auth, ids) -> None:
         "id", "source", "title", "type", "price", "previous_price", "price_dropped", "area_m2",
         "plot_ares", "rooms", "address", "lat", "lon", "geo_precision", "thumbnail_url", "url",
         "first_seen", "last_seen", "removed_at", "group_id", "group_size", "group_sources",
+        "price_alerts_ignored",
     }  # fmt: skip
 
 

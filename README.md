@@ -25,6 +25,9 @@ bar, the listing table and the scrape status panel (listing data from a test scr
 - **Location**: coordinates from the site when it has them, else Nominatim geocoding (cached), else
   the settlement centre (flagged approximate).
 - **Discord notifications**: new listing in the polygon, price drop, CAPTCHA needed, run failure.
+- **Ignore price alerts**: mute price-drop alerts for a whole property (all its sites, also sites
+  that join later) from the popup or the bell in the list; `PUT /api/listings/{id}/price-alerts`
+  with `{"ignored": true|false}`. The map/list "Show" filter has "Ignored" / "Not ignored".
 - **Manual CAPTCHA solving**: when a site challenges the scraper, you get a Discord link, solve it
   in your browser through an embedded noVNC view, click Done, and the run continues.
 - **Hardened and private**: HTTP Basic auth on everything but `/health`, LAN-address and Host-header

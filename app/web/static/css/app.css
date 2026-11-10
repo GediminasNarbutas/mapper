@@ -239,6 +239,35 @@ body {
   color: #b91c1c;
 }
 
+#list-body tr.row-muted td:not(.col-alerts) {
+  opacity: 0.55;
+}
+
+.mute-btn {
+  padding: 0 3px;
+  border: 1px solid transparent;
+  background: none;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.mute-btn:hover,
+.mute-btn:focus-visible {
+  border-color: #6b7280;
+  border-radius: 3px;
+}
+
+.mute-btn.is-muted {
+  background: #e5e7eb;
+  border-radius: 3px;
+}
+
+#list-table .col-alerts {
+  text-align: center;
+  cursor: default;
+}
+
 #list-body tr.row-removed {
   color: #9ca3af;
   text-decoration: line-through;
@@ -310,6 +339,28 @@ body {
 }
 
 .pin-removed { opacity: 0.45; }
+.pin-muted { opacity: 0.6; }
+
+/* Muted bell, top left, on pins whose price alerts are ignored. */
+.pin-mute {
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  font: 9px/12px sans-serif;
+  pointer-events: none;
+}
+
+.card-alerts {
+  margin-top: 6px;
+}
+
+.alert-toggle {
+  font-size: 12px;
+}
+
+.alert-error {
+  margin-top: 2px;
+}
 
 /* Highlight from hovering a list row (also applied to a cluster that hides the marker). */
 .pin-hover::before { outline: 3px solid #111827; outline-offset: 1px; }

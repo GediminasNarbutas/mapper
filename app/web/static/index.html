@@ -77,6 +77,8 @@
                 <option value="new">New since last visit</option>
                 <option value="price_dropped">Price dropped</option>
                 <option value="removed">Removed</option>
+                <option value="not_ignored">Not ignored</option>
+                <option value="ignored">Ignored</option>
               </select>
             </label>
             <button id="btn-reset" type="button">Reset</button>
@@ -85,7 +87,8 @@
         </form>
         <p class="legend">
           Hollow dashed pin = approximate location. Red arrow = price dropped.
-          Yellow ring = new since last visit.
+          Yellow ring = new since last visit. Faded pin/row with a muted bell = price alerts
+          ignored (toggle in the popup or the bell button in the list).
         </p>
       </details>
 
@@ -101,6 +104,7 @@
                 <th data-sort="first_seen">First seen</th>
                 <th data-sort="type">Type</th>
                 <th data-sort="source">Source</th>
+                <th class="col-alerts" title="Price-drop alerts: click a bell to ignore or watch">Alerts</th>
               </tr>
             </thead>
             <tbody id="list-body"></tbody>
@@ -115,6 +119,7 @@
   <script src="/static/vendor/leaflet-markercluster-1.5.3/leaflet.markercluster.js"></script>
   <script src="/static/js/format.js"></script>
   <script src="/static/js/visit.js"></script>
+  <script src="/static/js/alerts.js"></script>
   <script src="/static/js/map.js"></script>
   <script src="/static/js/area.js"></script>
   <script src="/static/js/list.js"></script>

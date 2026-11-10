@@ -17,7 +17,7 @@
     const params = new URLSearchParams(window.location.search);
     for (const name of TEXT_FIELDS) form.elements[name].value = params.get(name) || "";
     const status = params.get("status");
-    form.elements.status.value = ["new", "price_dropped", "removed"].includes(status) ? status : "all";
+    form.elements.status.value = ["new", "price_dropped", "removed", "not_ignored", "ignored"].includes(status) ? status : "all";
     const types = params.getAll("type");
     for (const box of form.querySelectorAll("input[name=type]")) box.checked = types.includes(box.value);
     return new Set(params.getAll("source"));

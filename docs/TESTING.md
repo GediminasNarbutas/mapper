@@ -88,6 +88,12 @@ database. Log in, then tick each item:
 **Listings**
 - [ ] Filters (price min/max, type, area, source, status new / price dropped / removed) narrow
       both the map and the list; clearing them restores everything.
+- [ ] **Ignore price alerts**: the popup button ("Ignore price alerts" / "Watch price alerts") and
+      the bell in a list row mute/unmute the property; the pin and row turn faded with a muted
+      bell, Show "Ignored" / "Not ignored" filter accordingly (and survive a reload). After a
+      price drop on an ignored property, Scrape now sends no price-drop message
+      (`event=notify_suppressed reason=price_alerts_ignored` in the logs); new-listing alerts
+      are unaffected.
 - [ ] The list is sortable by every column; clicking a row highlights and centres its marker;
       clicking a marker highlights the row (list/map stay in sync).
 - [ ] Hovering a marker shows a card: thumbnail, price, type, m2 / ares, address.
