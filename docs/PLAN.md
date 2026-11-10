@@ -119,15 +119,18 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - **Review:** `ecc:python-reviewer`
 
 ## M7 — Sources batch B: classifieds
-- [ ] skelbiu.lt: **blocked** (Cloudflare challenge, see Blockers); not implemented, no fixtures
+- [x] skelbiu.lt: parser implemented in M8 from manually solved captures (see Blockers); production relies on the manual-solve flow when Cloudflare challenges
 - [x] rinka.lt (category path + site's own `cities[]=89` filter, `per_page=24`; robots: no restrictions; own next-page URL because the site's pagination links drop the city filter; detail page gives area/rooms/plot/street, no coordinates exist)
 - [x] kampas.lt (`/butai-palangoje`, `/namai-palangoje`, `/sodo-namai-palangoje`, `/sklypai-palangoje`, `?page=N`; robots forbid every other query string; detail page coordinates from the minified Nuxt state; thumbnails on i.kampas.lt)
 - **Acceptance / Review:** as M6
 
-## M8 — aruodas.lt (Cloudflare)
-- [ ] Fixtures + parser + tests
-- [ ] Live run through the persistent context; verify the manual-solve flow on a real challenge if one appears
-- **Acceptance:** fixtures green; live listings stored, or a solved CAPTCHA followed by stored listings
+## M8 — aruodas.lt (PerimeterX) and the skelbiu.lt parser (Cloudflare)
+- [x] aruodas.lt: fixtures (redacted, from a manually solved session) + parser + tests. robots: only `/blogas-skelbimas/`, `/dalintis-skelbimu/`, `/sklypai-mieste/`, `/sklypai-kaime/`, `/u/`, `/m/` disallowed; uses `/{butai,namai,sklypai}/palangoje/` + `/puslapis/N/`, no query strings. Cards incl. "more flats in the project" rows; structure-based (works in LT and EN); detail page gives coordinates (`daddr=(lat, lon)`)
+- [x] skelbiu.lt: fixtures + parser + tests. robots: only `category_id` and `cities=121` query params used (`keywords`, `orderBy`, `detailsSearch`, `mod=ajax`, `/ajax/` never); next URL rebuilt from the fixed pattern; no coordinates exist, so no detail fetch
+- [x] Block markers: PerimeterX (`access to this page has been denied`, `px-captcha-wrapper`); `g-recaptcha`/`h-captcha` now count only on small pages (aruodas detail pages embed a reCAPTCHA form)
+- [x] Live smoke tests (one headless load each, persistent profile): both got HTTP 403, so the runner records `blocked` and the manual-solve flow applies; the tests skip with that reason
+- [ ] Verify the manual-solve flow end to end on a real aruodas/skelbiu challenge in the running app (headed noVNC solve, then a scrape that stores listings)
+- **Acceptance:** fixtures green; live listings stored, or a solved CAPTCHA followed by stored listings (open: needs the real manual solve)
 - **Review:** `ecc:code-reviewer`
 
 ## M9 — Cross-site dedupe
@@ -152,7 +155,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 ---
 
 ## Blockers
-- **skelbiu.lt (M7), Cloudflare challenge.** robots.txt allows category pages (only `/ajax/`, `/select/`, and `?keywords=`, `?orderBy=`, `?detailsSearch=` style queries are disallowed), but a first real browser load of `https://www.skelbiu.lt/skelbimai/nekilnojamas-turtas/butai/` (BrowserFetcher, 2026-11-10) returned HTTP 403 with `Cf-Mitigated: challenge`; a plain curl got the same 403 while the home page returned 200. Nothing was worked around and no fixtures exist, so no parser was written. In production the app's manual-solve flow (`/captcha/skelbiu`) applies; once a challenge has been solved through the persistent context, capture fixtures from the real pages and implement the parser (cards are not yet inspected). Re-try later; Cloudflare rules may change.
+- **skelbiu.lt (M7), Cloudflare challenge.** robots.txt allows category pages (only `/ajax/`, `/select/`, and `?keywords=`, `?orderBy=`, `?detailsSearch=` style queries are disallowed), but a first real browser load of `https://www.skelbiu.lt/skelbimai/nekilnojamas-turtas/butai/` (BrowserFetcher, 2026-11-10) returned HTTP 403 with `Cf-Mitigated: challenge`; a plain curl got the same 403 while the home page returned 200. Nothing was worked around. **Update (M8): parser implemented**, from pages the user captured after solving the challenge manually in the persistent profile (`category_id` + `cities=121` listing pages); a headless load through that profile was still HTTP 403 on 2026-11-10, so production relies on the manual-solve flow (`/captcha/skelbiu`) whenever Cloudflare challenges. Cloudflare rules may change.
 - _No other blockers open._ (Resolved 2026-11-10: Docker Desktop installed; `.env` created.)
 - Pending user input: `DISCORD_WEBHOOK_URL`, `PUBLIC_BASE_URL`, `ALLOWED_HOSTS` in `.env` before deploying M5 (notifications are only logged until the webhook is set).
 

@@ -130,6 +130,35 @@ geocoding, upsert, price history, removal detection, thumbnails). The reference 
 - A Cloudflare challenge on the first real page load (skelbiu.lt: 403, `Cf-Mitigated: challenge`)
   is a blocker, not something to work around: record it in the PLAN and rely on the manual-solve flow.
 
+## Gotchas found in batch C (aruodas.lt, skelbiu.lt: bot-protected portals)
+
+- **PerimeterX (aruodas.lt)** answers a headless load with HTTP 403 and a "press and hold" page
+  titled "Access to this page has been denied" (`px-captcha-wrapper`). Both are block markers in
+  `browser.py`. The blocked page is small, but real aruodas detail pages embed a reCAPTCHA contact
+  form: `g-recaptcha`/`h-captcha` therefore only count as a block on pages under 100 KB
+  (`WEAK_BLOCK_MARKERS`). Check any new marker against a REAL page of the site before adding it.
+- Fixtures for such sites come from a human-solved headed session (persistent profile
+  `data/browser/<site>`). Raw captures hold sellers' names and phones: keep them outside the repo,
+  and commit trimmed copies (title, result cards, pagination; detail pages reduced to the one
+  element the parser reads), with scripts, `on*` handlers, user/snap/login attributes and developer
+  names removed. Then run `scripts/check_fixtures.py`.
+- **Filter-by-query-param sites (skelbiu.lt)**: the region filter lives in the query string
+  (`category_id=41&cities=121`). Use ONLY the parameters robots.txt allows and rebuild the next-page
+  URL from a fixed pattern: the site's own pagination links add facet parameters
+  (`facets=1&mainCity=1&type=0`). Reject page URLs that lack the city filter (no filter = the whole
+  country). A request without the filter must never be produced.
+- **Language cookie (aruodas.lt)**: a persistent profile that once visited the English UI keeps
+  getting `en.aruodas.lt` URLs and English labels. Parse by structure (CSS classes of the parameter
+  cells, digits) and not by label text; rewrite every URL to the `www.` host and drop tracking
+  queries such as `?search_pos=N`.
+- Promoted and "project" cards live in the same list as normal ads (aruodas: `project-chosen` rows
+  hold a normal card plus a table of more flats with short links and no address). Decide per kind
+  whether they are real ads; count them all in `raw_count`.
+- Ids that are per category (aruodas `<category>-<id>`) should be kept together in `source_id` so
+  that ids of different types cannot collide.
+- A headless live smoke test for a protected site must SKIP (with the block reason) on `SiteBlocked`,
+  not fail; it documents that the manual-solve flow is what production relies on.
+
 ## Skeleton
 
 ```python
