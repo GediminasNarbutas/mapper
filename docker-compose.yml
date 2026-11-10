@@ -1,0 +1,35 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    env_file: .env
+    environment:
+      # Always /app/data inside the container, whatever DATA_DIR says in .env.
+      DATA_DIR: /app/data
+    # Run as PUID:PGID directly (works with cap_drop ALL; no chown/gosu step needed).
+    # Defaults match Unraid (nobody:users). On Linux hosts the data directory must be
+    # writable by this uid/gid; see docs/DEPLOYMENT.md (M10).
+    user: "${PUID:-99}:${PGID:-100}"
+    ports:
+      # The single published port, bound to one host IP. Never 0.0.0.0.
+      - "${LAN_BIND_IP:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    volumes:
+      - ${DATA_PATH:-./data}:/app/data
+    shm_size: 1gb
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

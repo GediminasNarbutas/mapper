@@ -1,0 +1,38 @@
+# Base tag must match the locked playwright version in uv.lock (1.64.1): the Python client
+# only drives the browser build that ships in the same-version image.
+FROM mcr.microsoft.com/playwright/python:v1.64.1-noble
+
+COPY --from=ghcr.io/astral-sh/uv:0.5.9 /uv /usr/local/bin/uv
+
+WORKDIR /app
+
+# Use the image's own Python 3.12 (never download one) and keep the venv outside the
+# source tree so it is easy to reason about.
+ENV UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/app/.venv \
+    UV_COMPILE_BYTECODE=1 \
+    PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    DATA_DIR=/app/data
+
+# Dependencies first so this layer is cached until the lock file changes.
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY app ./app
+
+# Only /app/data is writable at runtime. The compose file runs the container as
+# PUID:PGID (Unraid default 99:100) without any capabilities; pwuser is the fallback
+# when the image is run without compose.
+RUN mkdir -p /app/data && chown pwuser /app/data
+USER pwuser
+
+EXPOSE 8080
+
+# Python stdlib instead of curl so the check has no extra dependency.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+
+# Listening on 0.0.0.0 is only inside the container; the host-side publish is restricted
+# to LAN_BIND_IP by docker-compose.yml.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

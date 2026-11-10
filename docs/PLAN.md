@@ -58,13 +58,13 @@ These need you. Claude verifies each one at the start of M1 and stops if any is 
 **Gate:** user confirms all of the above → Claude creates branch `feat/v1`, commits these planning files, and tags `m0`.
 
 ## M1 — Skeleton, config, DB, security baseline
-- [ ] `pyproject.toml` via `uv init` (Python 3.12 pinned), approved deps only, dev: pytest, ruff
-- [ ] `.gitignore` (`.env`, `data/`, `.venv/`, `__pycache__/`, `*.db*`, `.pytest_cache/`, `.ruff_cache/`, `playwright-report/`), `.env.example`, `.dockerignore`
-- [ ] `app/settings.py` (env-based, validates `APP_PASSWORD` length, paths under `DATA_DIR`)
-- [ ] `app/db/connection.py` (WAL, foreign keys) + migration runner + `001_init.sql` (all tables from CLAUDE.md data model)
-- [ ] `app/main.py` + `api/health.py`; Basic-auth dependency; private-IP middleware; security headers/CSP; same-origin check for mutating routes
-- [ ] `docker/Dockerfile` (Playwright Python base, pinned; non-root; healthcheck), `docker-compose.yml` (LAN bind, volume, `shm_size`, `no-new-privileges`, `cap_drop`, PUID/PGID)
-- [ ] Tests: settings validation, auth (401 without creds, 200 with), IP filter, migrations idempotent
+- [x] `pyproject.toml` via `uv init` (Python 3.12 pinned), approved deps only, dev: pytest, ruff
+- [x] `.gitignore` (`.env`, `data/`, `.venv/`, `__pycache__/`, `*.db*`, `.pytest_cache/`, `.ruff_cache/`, `playwright-report/`), `.env.example`, `.dockerignore`
+- [x] `app/settings.py` (env-based, validates `APP_PASSWORD` length, paths under `DATA_DIR`)
+- [x] `app/db/connection.py` (WAL, foreign keys) + migration runner + `001_init.sql` (all tables from CLAUDE.md data model)
+- [x] `app/main.py` + `api/health.py`; Basic-auth dependency; private-IP middleware; security headers/CSP; same-origin check for mutating routes
+- [x] `docker/Dockerfile` (Playwright Python base, pinned; non-root; healthcheck), `docker-compose.yml` (LAN bind, volume, `shm_size`, `no-new-privileges`, `cap_drop`, PUID/PGID)
+- [x] Tests: settings validation, auth (401 without creds, 200 with), IP filter, migrations idempotent
 - **Acceptance:** `uv run pytest` green; `docker compose up -d --build` → `curl -u user:pass http://127.0.0.1:8080/health` → 200; without creds → 401
 - **Review:** `ecc:security-reviewer` (auth, headers, compose exposure)
 
