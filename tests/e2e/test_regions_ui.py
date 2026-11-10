@@ -105,8 +105,9 @@ def test_switching_to_kaunas_moves_map_loads_area_and_listings(page: Page, serve
     assert "100 000" not in text and "150 000" not in text  # none of Palanga's
     # The polygon on the map is Kaunas' seed area, and its history has the one seed version.
     bounds = page.evaluate(
-        "() => { let b = null; window.mapperMap.eachLayer(l => { if (l.getBounds && l instanceof L.Polygon)"
-        " b = l.getBounds(); }); return b && [b.getSouth(), b.getNorth()]; }"
+        "() => { let b = null; window.mapperMap.eachLayer(l => {"
+        " if (l.getBounds && l instanceof L.Polygon) b = l.getBounds(); });"
+        " return b && [b.getSouth(), b.getNorth()]; }"
     )
     assert bounds and 54.8 < bounds[0] < 54.9 and 54.9 < bounds[1] < 55.0
     expect(page.locator("#history option")).to_have_count(1)

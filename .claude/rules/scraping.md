@@ -10,6 +10,22 @@
   If a needed path is disallowed, stop and flag it in PLAN.md as a blocker. Don't silently ignore it.
 - Identify honestly: regular Chromium user agent from Playwright, no UA rotation, no proxy rotation.
 
+## Regions
+- The daily run scrapes every ACTIVE region (a region activates the first time it is selected;
+  Palanga is active by default; each has a "Scrape daily" switch; at least one stays active).
+  Jobs are (source, region) pairs, sequential, with the same per-site rate limits. A
+  region-agnostic source (no city filter, e.g. ntpulsas) is crawled ONCE per run, not per region.
+- `Source.search_urls(types, region)` returns `[]` for regions the source does not cover. Verify
+  a new city pattern with at most one live page load per site; derive the rest from the site's own
+  links; never load bot-protected sites (aruodas, skelbiu) headless to check slugs or ids.
+- Removal ("not seen in 2 successful runs") is judged per (source, region): rows of a region that
+  was not scraped (inactive, or not covered by that run) are never touched. A region-agnostic
+  crawl judges all rows of its source.
+- A listing's region is the region whose search found it; for region-agnostic crawls the places in
+  its address decide, else the nearest region centre within 25 km, else NULL (stored, never
+  shown). `in_polygon` is judged against that region's own current polygon.
+- Dedupe groups only listings of the same region. Discord messages carry a `[Region]` tag.
+
 ## Anti-bot handling — "polite + manual solve"
 1. Use a **persistent Playwright context per site** (`data/browser/<site>/`) so cookies and solved
    challenges survive between runs.

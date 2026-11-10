@@ -73,6 +73,21 @@ Start the app (`docker compose up -d --build`, or uvicorn) with some data: eithe
 (`SOURCES=domoplius,kampas,capital SCRAPE_MAX_PAGES=1 SCRAPE_MAX_DETAILS=2`) or an existing
 database. Log in, then tick each item:
 
+**Regions**
+- [ ] The region dropdown sits left of "Search area" and lists Palanga, Neringa, Vilnius, Kaunas,
+      Klaipėda, Šiauliai, Panevėžys; Palanga is selected on a fresh database.
+- [ ] Choosing Kaunas flies the map there, draws Kaunas' draft polygon, shows only Kaunas
+      listings and puts `?region=kaunas` in the URL; a reload keeps Kaunas; opening
+      `/?region=palanga` goes back to Palanga even though the server remembered Kaunas.
+- [ ] The first selection shows "Kaunas activated ... Scrape now?"; the button scrapes only Kaunas
+      (status panel shows Kaunas rows only; Palanga's panel still shows Palanga's last run).
+- [ ] **Scrape daily** switch: turning off the only active region is refused (message, switch
+      snaps back); with two active regions each can be turned off and on.
+- [ ] Edit area / Save / Revert in Kaunas does not change Palanga's polygon or listing set.
+- [ ] A daily run with Palanga + Kaunas active scrapes both (per-source rows per region), and a
+      Discord message for a Kaunas listing starts with `[Kaunas]`.
+- [ ] Neringa's draft polygon covers Nida and Juodkrantė along the spit.
+
 **Map and polygon**
 - [ ] The polygon is drawn along the coast; markers are clustered when zoomed out and split when
       zooming in.

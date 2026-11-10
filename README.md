@@ -13,6 +13,10 @@ bar, the listing table and the scrape status panel (listing data from a test scr
 
 ## Features
 
+- **Regions**: pick the main city area to monitor from a dropdown left of "Search area":
+  Palanga (default), Neringa (Nida, Juodkrantė, Preila, Pervalka), Vilnius, Kaunas, Klaipėda,
+  Šiauliai, Panevėžys. Each region has its own search polygon (with history), listings and scrape
+  status; switching flies the map there. See "Regions" below.
 - **Nine sources**, one module each, polite by design: one run per day, 3 s + jitter between page
   loads, one page at a time per site.
 - **Editable search polygon** (Leaflet-Geoman): add/move/remove vertices, draw a new shape, save as
@@ -87,17 +91,39 @@ uv run pytest
 - [docs/PLAN.md](docs/PLAN.md): milestones and current status. [CLAUDE.md](CLAUDE.md) and
   `.claude/rules/`: project conventions.
 
+## Regions
+
+- The dropdown in the top bar selects the region on screen; the choice is remembered by the server
+  and shown in the URL (`?region=kaunas`; the URL wins on reload, so a link opens the same region).
+- **Active regions** are scraped by the daily run. A region becomes active the first time you
+  select it (Palanga is active from the start) and a hint offers "Scrape now" for just that
+  region. The **Scrape daily** switch next to the dropdown turns a region off or on again; at
+  least one region must stay active. Listings of a region that is switched off stay in the
+  database untouched (they are never marked removed because it was not scraped).
+- Every region starts with a rough draft of its built-up area (`seed/regions/<key>.geojson`; for
+  Neringa an elongated strip along the Curonian Spit). Refine it with **Edit area**: areas, their
+  history and Revert are per region.
+- Discord messages from all active regions are tagged with the region name, for example
+  `[Kaunas] 2 rooms, Žaliakalnis`.
+- Each listing carries a `region`, set from the search that found it. `ntpulsas.lt` has no city
+  filter: it is crawled once per run and its listings get a region from the places named in the
+  address, else the nearest region centre within 25 km, else none (stored, never shown).
+- API: `GET /api/regions`, `GET|PUT /api/regions/selected` (`{"region": "kaunas"}`),
+  `PUT /api/regions/{key}/active` (`{"active": true}`, 409 for the last active region), a
+  `region` query parameter on `/api/area*`, `/api/listings`, `/api/runs/latest` and
+  `POST /api/runs?region=kaunas` (scrape one active region).
+
 ## Sources
 
 | Site | Status | Notes |
 |---|---|---|
-| domoplius.lt | working | |
-| pajuriobustai.lt | working | address from the detail page; no coordinates exist (geocoded) |
-| kurortont.lt | working | sold cards skipped; geocoded |
-| capital.lt | working | coordinates from the detail page |
-| ntpulsas.lt | working | whole catalogue crawled, polygon filter drops other towns |
-| rinka.lt | working | uses the site's own city filter; geocoded |
-| kampas.lt | working | coordinates from the detail page |
+| domoplius.lt | working | all regions (city path slugs) |
+| pajuriobustai.lt | working | Palanga only; address from the detail page; no coordinates exist (geocoded) |
+| kurortont.lt | working | Palanga only; sold cards skipped; geocoded |
+| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown) |
+| ntpulsas.lt | working | whole catalogue crawled once per run; region from the address/coordinates (Palanga, Klaipėda, Neringa) |
+| rinka.lt | working | the site's own city filter (ids per region); geocoded |
+| kampas.lt | working | coordinates from the detail page; locative path slugs per region |
 | aruodas.lt | manual solve expected | PerimeterX blocks headless access; parser built from captured pages, real-challenge solve still to be verified by the owner |
 | skelbiu.lt | manual solve expected | Cloudflare challenge; same status as aruodas.lt |
 

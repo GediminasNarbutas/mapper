@@ -83,9 +83,12 @@ README.md                 overview, architecture sketch, sources table
   no frameworks, no transpilers. Must work in current Chrome/Firefox/Edge.
 
 ## Data model (summary — authoritative SQL in migrations)
-- `areas` — polygon versions (GeoJSON), `is_default` flag; latest saved = default.
+- `areas` — polygon versions (GeoJSON) per `region`, `is_default` flag; latest saved = default of
+  that region (one default per region).
+- `regions` (key, active, activated_at) — regions the daily run scrapes; `app_state` holds the
+  selected region. Names, centres and seed polygons live in `app/core/regions.py`.
 - `listings` — source, source_id, url, title, type (apartment/house/land), price, area_m2, plot_ares,
-  rooms, address, lat, lon, geo_precision (exact/geocoded/approx), thumbnail_path, first_seen,
+  rooms, address, lat, lon, region, geo_precision (exact/geocoded/approx), thumbnail_path, first_seen,
   last_seen, removed_at, group_id (cross-site dedupe).
 - `price_history` — listing_id, price, seen_at.
 - `runs` / `run_sources` — per-run, per-site status, counts, errors, blocked flag.
