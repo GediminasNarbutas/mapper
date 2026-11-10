@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.geo import Ring, point_in_polygon, validate_polygon
+from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.db.connection import connect, migrate
 from app.scraping.base import LISTING_TYPES, RawListing, Source
@@ -124,9 +125,7 @@ def _short_error(exc: BaseException) -> str:
 
 def _on_domain(url: str, domain: str) -> bool:
     """Only follow https links on the source's own domain (listing URLs come from scraped HTML)."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    return parts.scheme == "https" and (host == domain or host.endswith("." + domain))
+    return is_https_on_domain(url, domain)
 
 
 def download_thumbnail(

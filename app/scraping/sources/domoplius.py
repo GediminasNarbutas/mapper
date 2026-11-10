@@ -33,6 +33,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from app.core.urls import is_https_on_domain
 from app.scraping.base import ListingType, RawListing
 
 DOMAIN = "domoplius.lt"
@@ -105,8 +106,7 @@ def _address(title: str, microdistrict: str | None, city: str | None) -> str | N
 
 def _same_site(url: str) -> bool:
     """Scraped URLs are untrusted data: accept only https on domoplius.lt (or a subdomain)."""
-    host = urlsplit(url).hostname or ""
-    return urlsplit(url).scheme == "https" and (host == DOMAIN or host.endswith("." + DOMAIN))
+    return is_https_on_domain(url, DOMAIN)
 
 
 def _to_listing(item: dict[str, Any]) -> RawListing | None:

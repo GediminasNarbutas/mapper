@@ -43,6 +43,11 @@ body {
   border-bottom: 1px solid #e5e7eb;
 }
 
+/* No message -> no empty white strip under the toolbar. */
+#status:empty {
+  display: none;
+}
+
 #status.error {
   color: #b91c1c;
   background: #fef2f2;

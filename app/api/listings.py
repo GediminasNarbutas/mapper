@@ -7,11 +7,12 @@ are sanitized here, once, so the frontend can only ever receive a safe value or 
 import sqlite3
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi import Path as PathParam
 
+from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.scraping.sources import ALL_SOURCES, enabled_sources
 
@@ -37,12 +38,7 @@ def safe_url(source: str, url: str | None) -> str | None:
     registered = ALL_SOURCES.get(source)
     if registered is None or not url:
         return None
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    domain = registered.domain
-    if parts.scheme != "https" or not (host == domain or host.endswith("." + domain)):
-        return None
-    return url
+    return url if is_https_on_domain(url, registered.domain) else None
 
 
 def thumbnail_url(path: str | None) -> str | None:
