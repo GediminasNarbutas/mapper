@@ -34,6 +34,8 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "SAMEORIGIN",
 }
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# A 200-vertex polygon is under 10 KB; nothing this app accepts is anywhere near 64 KB.
+MAX_BODY_BYTES = 64 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +84,20 @@ def is_same_origin(request: Request) -> bool:
     return urlsplit(source).netloc == host
 
 
+def body_size_error(request: Request) -> JSONResponse | None:
+    """Reject request bodies larger than MAX_BODY_BYTES before anything reads them.
+    Requires Content-Length: our own frontend always sends it (fetch with a string body),
+    and refusing chunked uploads means a client can't stream an unbounded body past us."""
+    length = request.headers.get("content-length")
+    if length is None:
+        if request.headers.get("transfer-encoding"):
+            return JSONResponse({"detail": "Content-Length required"}, status_code=411)
+        return None  # no body at all
+    if not length.isdigit() or int(length) > MAX_BODY_BYTES:
+        return JSONResponse({"detail": "Request body too large"}, status_code=413)
+    return None
+
+
 def install_security(app: FastAPI, settings: Settings) -> None:
     @app.middleware("http")
     async def security_middleware(request: Request, call_next) -> Response:
@@ -99,6 +115,8 @@ def install_security(app: FastAPI, settings: Settings) -> None:
             )
         elif request.method in MUTATING_METHODS and not is_same_origin(request):
             response = JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
+        elif request.method in MUTATING_METHODS and (size_error := body_size_error(request)):
+            response = size_error
         else:
             try:
                 response = await call_next(request)

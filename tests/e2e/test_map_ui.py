@@ -63,6 +63,8 @@ def server(tmp_path: Path) -> Iterator[str]:
     base = f"http://127.0.0.1:{port}"
     try:
         for _ in range(100):
+            if proc.poll() is not None:
+                pytest.fail(f"server exited early with code {proc.returncode}")
             try:
                 urllib.request.urlopen(base + "/health", timeout=1)  # noqa: S310
                 break

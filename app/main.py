@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import area, health
-from app.core.geo import validate_polygon
+from app.core.geo import ring_to_geojson, validate_polygon
 from app.db import repo
 from app.db.connection import connect, migrate
 from app.security import install_security
@@ -26,8 +26,9 @@ def seed_default_area(conn: sqlite3.Connection) -> None:
     if repo.count_areas(conn) > 0:
         return
     geojson = json.loads(SEED_AREA.read_text(encoding="utf-8"))
-    validate_polygon(geojson)  # a broken seed file should fail loudly at startup
-    repo.insert_default_area(conn, json.dumps(geojson))
+    ring = validate_polygon(geojson)  # a broken seed file should fail loudly at startup
+    # Store the normalized ring (closed, floats), same as API saves, so history/UI agree.
+    repo.insert_default_area(conn, json.dumps(ring_to_geojson(ring)))
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

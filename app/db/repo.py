@@ -2,7 +2,11 @@
 
 import json
 import sqlite3
+import threading
 from datetime import UTC, datetime
+from typing import Any
+
+_area_write_lock = threading.Lock()
 
 
 def _now() -> str:
@@ -33,7 +37,9 @@ def count_areas(conn: sqlite3.Connection) -> int:
 
 def insert_default_area(conn: sqlite3.Connection, geojson: str) -> int:
     """Insert a new version and make it the only default, in one transaction."""
-    with conn:  # commits on success, rolls back on error
+    # The app shares one connection across threadpool workers; `with conn` is per-connection,
+    # so two concurrent saves could interleave and both end up default. Serialize them.
+    with _area_write_lock, conn:  # commits on success, rolls back on error
         conn.execute("UPDATE areas SET is_default = 0 WHERE is_default = 1")
         cur = conn.execute(
             "INSERT INTO areas (geojson, is_default, created_at) VALUES (?, 1, ?)",
@@ -42,7 +48,7 @@ def insert_default_area(conn: sqlite3.Connection, geojson: str) -> int:
     return int(cur.lastrowid)  # set after INSERT
 
 
-def list_area_history(conn: sqlite3.Connection) -> list[dict]:
+def list_area_history(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Newest first. vertex_count excludes the closing point."""
     history = []
     for row in conn.execute(

@@ -104,3 +104,37 @@ def test_edited_polygon_survives_restart(settings: Settings, auth: tuple[str, st
         c.put("/api/area", json=EDITED, auth=auth, headers=SAME_ORIGIN)
     with TestClient(create_app(settings), client=("127.0.0.1", 1)) as c:
         assert c.get("/api/area", auth=auth).json()["geojson"] == EDITED
+
+
+def test_huge_integer_coordinate_is_422_not_500(client: TestClient, auth: tuple[str, str]) -> None:
+    body = '{"type":"Polygon","coordinates":[[[' + "9" * 400 + ",55.9],[21.1,55.9],[21.1,56.0]]]}"
+    r = client.put(
+        "/api/area",
+        content=body,
+        auth=auth,
+        headers={**SAME_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert r.status_code == 422
+
+
+def test_revert_id_beyond_sqlite_range_is_rejected(
+    client: TestClient, auth: tuple[str, str]
+) -> None:
+    r = client.post("/api/area/revert/99999999999999999999", auth=auth, headers=SAME_ORIGIN)
+    assert r.status_code == 422
+
+
+def test_concurrent_saves_leave_exactly_one_default(
+    client: TestClient, auth: tuple[str, str]
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def save(i: int) -> int:
+        ring = [[21.05, 55.90], [21.08 + i * 1e-4, 55.90], [21.08, 55.95], [21.05, 55.90]]
+        geo = {"type": "Polygon", "coordinates": [ring]}
+        return client.put("/api/area", json=geo, auth=auth, headers=SAME_ORIGIN).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert set(pool.map(save, range(16))) == {200}
+    history = client.get("/api/area/history", auth=auth).json()
+    assert sum(1 for h in history if h["is_default"]) == 1

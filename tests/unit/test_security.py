@@ -125,3 +125,23 @@ def test_unhandled_error_still_has_security_headers(settings, auth) -> None:
     assert "secret detail" not in r.text
     assert r.headers["Content-Security-Policy"]
     assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
+
+
+def test_oversized_body_is_413(client: TestClient, auth: tuple[str, str]) -> None:
+    r = client.post(
+        "/api/area/revert/1",
+        content=b"x" * (64 * 1024 + 1),
+        auth=auth,
+        headers={"Origin": "http://testserver"},
+    )
+    assert r.status_code == 413
+
+
+def test_chunked_body_without_length_is_411(client: TestClient, auth: tuple[str, str]) -> None:
+    def chunks():
+        yield b"{}"
+
+    r = client.post(
+        "/api/area/revert/1", content=chunks(), auth=auth, headers={"Origin": "http://testserver"}
+    )
+    assert r.status_code == 411

@@ -46,6 +46,11 @@ def validate_polygon(geojson: Any) -> Ring:
         # bool is an int subclass in Python; reject it explicitly.
         if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (lon, lat)):
             raise InvalidPolygon("Coordinates must be numbers")
+        try:
+            # JSON allows arbitrarily long integers; float() of a 400-digit int overflows.
+            lon, lat = float(lon), float(lat)
+        except OverflowError:
+            raise InvalidPolygon("Coordinates are out of range") from None
         if not (math.isfinite(lon) and math.isfinite(lat)):
             raise InvalidPolygon("Coordinates must be finite numbers (no NaN or Infinity)")
         if not (LON_MIN <= lon <= LON_MAX and LAT_MIN <= lat <= LAT_MAX):
@@ -64,6 +69,11 @@ def validate_polygon(geojson: Any) -> Ring:
     if len(vertices) > MAX_VERTICES:
         raise InvalidPolygon(f"Too many vertices (max {MAX_VERTICES})")
     return [*vertices, vertices[0]]
+
+
+def ring_to_geojson(ring: Ring) -> dict[str, Any]:
+    """The normalized GeoJSON we store: one closed outer ring of [lon, lat] floats."""
+    return {"type": "Polygon", "coordinates": [[list(p) for p in ring]]}
 
 
 def point_in_polygon(lon: float, lat: float, ring: Ring) -> bool:
