@@ -26,6 +26,8 @@
   // Query parameters for the current form. Unchecked-all means "no restriction".
   function toParams() {
     const params = new URLSearchParams();
+    // The region on screen: part of the URL (bookmarks, reload) and of the listings request.
+    if (window.mapperRegion.current) params.set("region", window.mapperRegion.current);
     for (const name of TEXT_FIELDS) {
       const value = form.elements[name].value.trim();
       if (value !== "") params.set(name, value);
@@ -111,5 +113,14 @@
   // Other scripts ask for a refetch (area saved, scrape finished, "mark all seen").
   document.addEventListener("mapper:refresh", load);
 
-  buildSourceBoxes(readUrl()).then(load);
+  // A new region: drop the old region's pins right away, then load the new region's listings.
+  document.addEventListener("mapper:region-changed", () => {
+    document.dispatchEvent(new CustomEvent("mapper:listings", { detail: { listings: [] } }));
+    load();
+  });
+
+  buildSourceBoxes(readUrl())
+    .then(() => window.mapperRegion.ready)
+    .then(load)
+    .catch(() => {}); // region.js already shows why the regions could not load
 })();

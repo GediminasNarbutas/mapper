@@ -60,6 +60,9 @@ def latest_run(
 
 @router.get("")
 def list_runs(
-    request: Request, limit: Annotated[int, Query(ge=1, le=100)] = 10
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+    region: Annotated[str | None, Query(max_length=30)] = None,
 ) -> list[dict[str, Any]]:
-    return repo.list_runs(_db(request), limit)
+    key = check_region(region, _db(request)) if region is not None else None
+    return repo.list_runs(_db(request), limit, key)

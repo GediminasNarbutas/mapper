@@ -46,7 +46,7 @@
     summary.replaceChildren();
     sourceList.replaceChildren();
     if (run === null) {
-      summary.textContent = "No scrape has run yet.";
+      summary.textContent = "No scrape has run for this region yet.";
       return;
     }
     const when = run.finished_at || run.started_at;
@@ -62,10 +62,12 @@
   async function fetchLatest() {
     // Asking the list first (on every call, since a run started a moment ago may not have its
     // row yet) keeps the console clean: 404s are logged as errors by the browser.
-    const list = await fetch("/api/runs?limit=1", { credentials: "same-origin" });
+    // Only runs that scraped the region on screen count; the rows shown are that region's own.
+    const region = "region=" + encodeURIComponent(window.mapperRegion.current);
+    const list = await fetch("/api/runs?limit=1&" + region, { credentials: "same-origin" });
     if (!list.ok) throw new Error("Request failed (" + list.status + ")");
     if ((await list.json()).length === 0) return null;
-    const response = await fetch("/api/runs/latest", { credentials: "same-origin" });
+    const response = await fetch("/api/runs/latest?" + region, { credentials: "same-origin" });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error("Request failed (" + response.status + ")");
     return response.json();
@@ -153,7 +155,14 @@
     pollUntilDone();
   });
 
-  refresh().then((run) => {
-    if (run && run.running) pollUntilDone();
-  });
+  // Another region was picked, or a one-region scrape was started from the activation hint.
+  document.addEventListener("mapper:region-changed", refresh);
+  document.addEventListener("mapper:scrape-started", pollUntilDone);
+
+  window.mapperRegion.ready
+    .then(refresh)
+    .then((run) => {
+      if (run && run.running) pollUntilDone();
+    })
+    .catch(() => {});
 })();
