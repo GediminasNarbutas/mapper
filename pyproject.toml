@@ -34,5 +34,8 @@ select = ["E", "F", "I", "B", "UP", "S"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = '-m "not live"'
-markers = ["live: hits real websites (manual, rate-limited)"]
+addopts = '-m "not live and not e2e"'
+markers = [
+    "live: hits real websites (manual, rate-limited)",
+    "e2e: browser tests against a locally started app (run with -m e2e)",
+]

@@ -69,12 +69,12 @@ These need you. Claude verifies each one at the start of M1 and stops if any is 
 - **Review:** `ecc:security-reviewer` (auth, headers, compose exposure)
 
 ## M2 — Area polygon (storage, API, editable map)
-- [ ] `seed/default_area.geojson` (polygon above); loaded on first start if `areas` is empty
-- [ ] `core/geo.py`: polygon validation, point-in-polygon (ray casting), bbox
-- [ ] `api/area.py`: `GET /api/area` (current default), `PUT /api/area` (validate → new version, set default), `GET /api/area/history`, `POST /api/area/revert/{id}`
-- [ ] Vendor Leaflet, Leaflet-Geoman, Leaflet.markercluster into `app/web/static/vendor/` with `VERSIONS.md` (version + SHA-256)
-- [ ] `index.html`, `js/map.js`, `js/area.js`: show polygon; edit mode (add/move/remove vertices, draw new, merge into a single polygon); Save → PUT; Cancel → reload
-- [ ] Tests: geo unit tests, area API (validation errors, versioning, default switching)
+- [x] `seed/default_area.geojson` (polygon above); loaded on first start if `areas` is empty
+- [x] `core/geo.py`: polygon validation, point-in-polygon (ray casting), bbox
+- [x] `api/area.py`: `GET /api/area` (current default), `PUT /api/area` (validate → new version, set default), `GET /api/area/history`, `POST /api/area/revert/{id}`
+- [x] Vendor Leaflet, Leaflet-Geoman, Leaflet.markercluster into `app/web/static/vendor/` with `VERSIONS.md` (version + SHA-256)
+- [x] `index.html`, `js/map.js`, `js/area.js`: show polygon; edit mode (add/move/remove vertices, draw new, merge into a single polygon); Save → PUT; Cancel → reload
+- [x] Tests: geo unit tests, area API (validation errors, versioning, default switching)
 - **Acceptance:** edit polygon in browser → reload → edited polygon persists; after container restart, still the default
 - **Review:** `ecc:python-reviewer`; UI check with `ecc:browser-qa`
 

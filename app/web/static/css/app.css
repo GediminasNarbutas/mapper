@@ -1,0 +1,57 @@
+/* Layout: toolbar and status line on top, the map fills the rest of the window. */
+html, body {
+  height: 100%;
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+#toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #f3f4f6;
+  border-bottom: 1px solid #d1d5db;
+}
+
+#toolbar .separator {
+  width: 1px;
+  align-self: stretch;
+  background: #d1d5db;
+}
+
+#help {
+  color: #4b5563;
+}
+
+/* Author display rules would otherwise beat the HTML "hidden" attribute. */
+[hidden] {
+  display: none !important;
+}
+
+#status {
+  padding: 4px 10px;
+  min-height: 1.4em;
+  background: #fff;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+#status.error {
+  color: #b91c1c;
+  background: #fef2f2;
+}
+
+#status.ok {
+  color: #166534;
+}
+
+#map {
+  flex: 1;
+}

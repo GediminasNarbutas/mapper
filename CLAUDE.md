@@ -90,6 +90,7 @@ docs/                     PLAN.md, DEPLOYMENT.md, TESTING.md, adding-a-source.md
 
 ## Testing
 - `uv run pytest` runs unit + fixture tests (offline, must be green at every gate).
+- `uv run pytest -m e2e` runs browser tests (Playwright/Chromium) against a locally started app.
 - `uv run pytest -m live -k <site>` runs one rate-limited live smoke test (manual / at source gates).
 - New parser = new fixtures + tests. Never update fixtures to make a failing test pass without
   confirming the site markup really changed.

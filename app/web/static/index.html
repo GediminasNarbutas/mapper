@@ -1,5 +1,38 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Mapper</title></head>
-<body><h1>Mapper — coming in M2</h1></body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mapper</title>
+  <!-- Everything is loaded from this server: the CSP forbids inline scripts/styles and CDNs. -->
+  <link rel="stylesheet" href="/static/vendor/leaflet-1.9.4/leaflet.css">
+  <link rel="stylesheet" href="/static/vendor/leaflet-geoman-2.20.6/leaflet-geoman.css">
+  <link rel="stylesheet" href="/static/vendor/leaflet-markercluster-1.5.3/MarkerCluster.css">
+  <link rel="stylesheet" href="/static/vendor/leaflet-markercluster-1.5.3/MarkerCluster.Default.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <div id="toolbar">
+    <strong>Search area</strong>
+    <button id="btn-edit" type="button">Edit area</button>
+    <button id="btn-draw" type="button" hidden>Draw new</button>
+    <button id="btn-save" type="button" hidden>Save</button>
+    <button id="btn-cancel" type="button" hidden>Cancel</button>
+    <span class="separator"></span>
+    <label for="history">History</label>
+    <select id="history"></select>
+    <button id="btn-revert" type="button">Revert</button>
+    <span id="help" hidden title="Drag a vertex to move it. Drag a small middle marker to add a vertex. Right-click a vertex to remove it.">
+      Drag a vertex to move it, drag a midpoint to add one, right-click a vertex to remove it.
+    </span>
+  </div>
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="map"></div>
+
+  <script src="/static/vendor/leaflet-1.9.4/leaflet.js"></script>
+  <script src="/static/vendor/leaflet-geoman-2.20.6/leaflet-geoman.min.js"></script>
+  <script src="/static/vendor/leaflet-markercluster-1.5.3/leaflet.markercluster.js"></script>
+  <script src="/static/js/map.js"></script>
+  <script src="/static/js/area.js"></script>
+</body>
 </html>
