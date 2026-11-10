@@ -100,12 +100,12 @@ These need you. Claude verifies each one at the start of M1 and stops if any is 
 - **Review:** `ecc:code-reviewer`; UI check with `ecc:browser-qa`
 
 ## M5 — Notifications + CAPTCHA manual-solve flow
-- [ ] `core/notify.py`: Discord webhook POST (httpx), batching (digest if >5 new listings), triggers: new-in-polygon, price drop, captcha-needed, run failure; no-op with a log line if the URL is unset
-- [ ] Container: Xvfb + x11vnc + websockify/noVNC, started on demand, bound to container localhost
-- [ ] `api/captcha.py`: `GET /captcha/{site}` page embedding noVNC; WebSocket proxy `/captcha/ws` — **must check Basic auth + LAN IP + Origin itself**: the M1 `@app.middleware("http")` does NOT run for WebSocket scope; `POST /captcha/{site}/done` → runner resumes; timeout → skip
-- [ ] Runner integration: block → pause site, notify with link, continue other sites, resume on done
-- [ ] From M1 security review: `Host` header allow-list (`ALLOWED_HOSTS` setting: LAN_BIND_IP, localhost, optional names) against DNS rebinding; per-IP failed-auth backoff; compose `read_only: true` + `tmpfs` for /tmp and Chromium paths
-- [ ] Tests: notifier payloads (mock httpx), batching, captcha state machine
+- [x] `core/notify.py`: Discord webhook POST (httpx), batching (digest if >5 new listings), triggers: new-in-polygon, price drop, captcha-needed, run failure; no-op with a log line if the URL is unset
+- [x] Container: Xvfb + x11vnc started on demand, bound to container localhost; no websockify, the app proxies WebSocket to VNC and serves the vendored noVNC 1.7.0 client
+- [x] `api/captcha.py`: `GET /captcha/{site}` page embedding noVNC; WebSocket proxy `/captcha/ws` — **must check Basic auth + LAN IP + Origin itself**: the M1 `@app.middleware("http")` does NOT run for WebSocket scope; `POST /captcha/{site}/done` → runner resumes; timeout → skip
+- [x] Runner integration: block → pause site, notify with link, continue other sites, resume on done
+- [x] From M1 security review: `Host` header allow-list (`ALLOWED_HOSTS` setting: LAN_BIND_IP, localhost, optional names) against DNS rebinding; per-IP failed-auth backoff; compose `read_only: true` + `tmpfs` for /tmp and Chromium paths
+- [x] Tests: notifier payloads (mock httpx), batching, captcha state machine
 - **Acceptance:** simulated block (test source returning a challenge page) → Discord message received → noVNC page reachable only with auth → "Done" resumes
 - **Review:** `ecc:security-reviewer` (WebSocket proxy, auth on WS upgrade)
 
@@ -152,7 +152,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 
 ## Blockers
 - _None open._ (Resolved 2026-11-10: Docker Desktop installed; `.env` created.)
-- Pending user input before M5: `DISCORD_WEBHOOK_URL` in `.env`.
+- Pending user input: `DISCORD_WEBHOOK_URL`, `PUBLIC_BASE_URL`, `ALLOWED_HOSTS` in `.env` before deploying M5 (notifications are only logged until the webhook is set).
 
 ## Out of scope for v1 (candidates for v2)
 Rentals; Telegram/email notifications; GHCR images; multi-polygon search areas; mobile layout polish.

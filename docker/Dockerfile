@@ -7,7 +7,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.5.9 /uv /usr/local/bin/uv
 # Xvfb (virtual screen) + x11vnc (VNC server for it): started on demand by the app only while a
 # human solves a CAPTCHA (app/scraping/display.py). No window manager, no noVNC server package:
 # the app itself bridges WebSocket <-> VNC and serves the noVNC client from its static files.
-RUN apt-get update     && apt-get install -y --no-install-recommends xvfb x11vnc     && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends xvfb x11vnc \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -17,7 +19,8 @@ ENV UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/app/.venv \
     UV_COMPILE_BYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1 \n    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     DATA_DIR=/app/data \
     IN_CONTAINER=1
 # IN_CONTAINER=1 makes app/scraping/browser.py start Chromium without its own sandbox: the
