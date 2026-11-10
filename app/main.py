@@ -1,18 +1,33 @@
 """FastAPI app factory."""
 
+import json
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from app.api import health
+from app.api import area, health
+from app.core.geo import validate_polygon
+from app.db import repo
 from app.db.connection import connect, migrate
 from app.security import install_security
 from app.settings import Settings, load_settings
 
 STATIC_DIR = Path(__file__).parent / "web" / "static"
+SEED_AREA = Path(__file__).parents[1] / "seed" / "default_area.geojson"
+
+
+def seed_default_area(conn: sqlite3.Connection) -> None:
+    """First start only: store the bundled polygon as the default area."""
+    if repo.count_areas(conn) > 0:
+        return
+    geojson = json.loads(SEED_AREA.read_text(encoding="utf-8"))
+    validate_polygon(geojson)  # a broken seed file should fail loudly at startup
+    repo.insert_default_area(conn, json.dumps(geojson))
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -25,6 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.ensure_dirs()
         conn = connect(settings.db_path)
         migrate(conn)
+        seed_default_area(conn)
         app.state.db = conn
         try:
             yield
@@ -38,6 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     install_security(app, settings)
     app.include_router(health.router)
+    app.include_router(area.router)
+    # Covered by the security middleware like every other route (auth required).
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:

@@ -20,6 +20,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
+COPY seed ./seed
 
 # Only /app/data is writable at runtime. The compose file runs the container as
 # PUID:PGID (Unraid default 99:100) without any capabilities; pwuser is the fallback
