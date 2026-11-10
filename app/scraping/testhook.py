@@ -27,7 +27,7 @@ class FakeBlockSource:
     def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
         return ["https://fakeblock.test/search"]
 
-    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None]:
+    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         listing = RawListing(
             source=SITE,
             source_id="1",
@@ -38,7 +38,7 @@ class FakeBlockSource:
             lat=55.95,  # inside the seed polygon
             lon=21.06,
         )
-        return [listing], None
+        return [listing], None, 1
 
 
 class FakeBlockFetcher:

@@ -36,8 +36,12 @@ class Source(Protocol):
         site's own filters allow it. Types the site cannot serve are skipped."""
         ...
 
-    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None]:
-        """Listings on one results page, plus the next page URL (None on the last page)."""
+    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
+        """(listings, next page URL or None on the last page, raw card count).
+
+        The raw count is how many listing cards the page showed BEFORE the parser dropped any
+        (sold, reserved, rented, no id). The runner treats "0 raw cards but a next page" as a
+        soft block, while a page whose cards were all filtered out is simply skipped."""
         ...
 
     # Optional. Hosts (each also matches its subdomains) thumbnails may be downloaded from.

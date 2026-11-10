@@ -16,7 +16,7 @@ def test_first_apartments_page_parses(tmp_path) -> None:
     try:
         (url,) = SOURCE.search_urls(("apartment",))
         page = fetcher.fetch(SOURCE.name, url)
-        listings, _ = SOURCE.parse_list(page.html, page.url)
+        listings, _, _ = SOURCE.parse_list(page.html, page.url)
     finally:
         fetcher.close()
     assert len(listings) >= 1

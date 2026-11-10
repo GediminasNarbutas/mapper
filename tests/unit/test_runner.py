@@ -38,7 +38,8 @@ def raw(source_id: str, price: int | None = 100_000, coords=INSIDE, **kw) -> Raw
 
 
 class FakeSource:
-    """Pages are {url: (listings, next_url)}; tests mutate `pages` between runs."""
+    """Pages are {url: (listings, next_url)} or {url: (listings, next_url, raw_count)};
+    raw_count defaults to len(listings). Tests mutate `pages` between runs."""
 
     domain = "fake.lt"
 
@@ -51,8 +52,10 @@ class FakeSource:
         return list(self.start_urls)
 
     def parse_list(self, html: str, page_url: str):
-        listings, next_url = self.pages[page_url]
-        return [dataclasses.replace(item, source=self.name) for item in listings], next_url
+        listings, next_url, *rest = self.pages[page_url]
+        raw_count = rest[0] if rest else len(listings)
+        found = [dataclasses.replace(item, source=self.name) for item in listings]
+        return found, next_url, raw_count
 
 
 class FakeFetcher:
@@ -386,6 +389,60 @@ def test_detail_url_off_domain_is_not_fetched(settings, conn) -> None:
     assert [u for _, u in fetcher.calls] == ["https://fake.lt/search"]
 
 
+def test_unresolvable_detail_is_not_refetched_every_run(settings, conn) -> None:
+    class NoCoords(DetailSource):
+        def parse_detail(self, html: str, listing: RawListing) -> RawListing:
+            return dataclasses.replace(listing, address="Svencelės g., Svencelė")
+
+    src = NoCoords(pages={"https://fake.lt/search": ([raw("1", coords=None, address=None)], None)})
+    fetcher = FakeFetcher()
+    go(settings, [src], fetcher=fetcher)
+    assert ("fake", "https://fake.lt/1") in fetcher.calls
+    assert row(conn, "1")["detail_fetched_at"]
+
+    again = FakeFetcher()
+    go(settings, [src], fetcher=again)
+    assert ("fake", "https://fake.lt/1") not in again.calls  # fetched < 7 days ago
+    # the list page lacks the address; it is seeded from the row, not lost
+    assert row(conn, "1")["address"] == "Svencelės g., Svencelė"
+
+
+def test_detail_is_refetched_after_seven_days(settings, conn) -> None:
+    src = DetailSource(pages={"https://fake.lt/search": ([raw("1", coords=None)], None)})
+    src.parse_detail = lambda html, listing: listing  # type: ignore[method-assign]
+    go(settings, [src])
+    stale = "2000-01-01T00:00:00Z"
+    conn.execute("UPDATE listings SET detail_fetched_at = ?", (stale,))
+    conn.commit()
+    fetcher = FakeFetcher()
+    go(settings, [src], fetcher=fetcher)
+    assert ("fake", "https://fake.lt/1") in fetcher.calls
+    assert row(conn, "1")["detail_fetched_at"] > stale
+
+
+def test_failed_detail_fetch_is_not_retried_daily(settings, conn) -> None:
+    src = DetailSource(pages={"https://fake.lt/search": ([raw("1", coords=None)], None)})
+    fetcher = FakeFetcher()
+    fetcher.errors["https://fake.lt/1"] = RuntimeError("HTTP 404")
+    go(settings, [src], fetcher=fetcher)
+    again = FakeFetcher()
+    again.errors["https://fake.lt/1"] = RuntimeError("HTTP 404")
+    go(settings, [src], fetcher=again)
+    assert ("fake", "https://fake.lt/1") not in again.calls
+
+
+def test_blocked_detail_fetch_does_not_stamp_the_listing(settings, conn) -> None:
+    src = DetailSource(pages={"https://fake.lt/search": ([raw("1", coords=None)], None)})
+    first = FakeFetcher()
+    go(settings, [src], fetcher=first)  # listing stored (and stamped) by a good run
+    conn.execute("UPDATE listings SET detail_fetched_at = NULL, geo_precision = 'approx'")
+    conn.commit()
+    blocked = FakeFetcher()
+    blocked.errors["https://fake.lt/1"] = SiteBlocked("HTTP 429")
+    go(settings, [src], fetcher=blocked)
+    assert row(conn, "1")["detail_fetched_at"] is None
+
+
 # ---- thumbnails -----------------------------------------------------------------------------
 
 
@@ -492,6 +549,25 @@ def test_empty_page_with_next_page_is_a_soft_block_and_counts_no_misses(settings
     assert result.sources[0].status == "blocked"
     assert result.sources[0].removed == 0
     assert row(conn, "2")["missed_runs"] == 0
+
+
+def test_page_whose_cards_were_all_filtered_out_is_not_a_soft_block(settings, conn) -> None:
+    # e.g. an all-sold page: the parser saw 5 cards and dropped them all, a next page exists
+    src = FakeSource(
+        pages={
+            "https://fake.lt/search": ([], "https://fake.lt/search?page=2", 5),
+            "https://fake.lt/search?page=2": ([raw("1")], None),
+        }
+    )
+    result = go(settings, [src])
+    assert result.sources[0].status == "ok"
+    assert (result.sources[0].found, result.sources[0].new) == (1, 1)
+
+
+def test_all_filtered_everywhere_is_still_a_soft_block(settings, conn) -> None:
+    # raw cards exist but nothing is for sale anywhere: no removal bookkeeping on that basis
+    src = FakeSource(pages={"https://fake.lt/search": ([], None, 3)})
+    assert go(settings, [src]).sources[0].status == "blocked"
 
 
 def test_repeated_page_at_the_end_still_counts_as_complete(settings, conn) -> None:

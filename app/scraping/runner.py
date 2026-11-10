@@ -14,6 +14,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -47,6 +48,11 @@ THUMBNAIL_EXTENSIONS = {
 }
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")  # becomes part of a file name
 ERROR_MAX_CHARS = 300
+# A listing whose detail page gave no exact coordinates is looked at again after this long
+# (not daily: most such pages never will, and each load costs 3-6 s of politeness delay).
+DETAIL_REFETCH_AFTER = timedelta(days=7)
+# Fields a page may omit one day without the listing having lost them.
+_KEEP_IF_MISSING = ("price", "area_m2", "plot_ares", "rooms", "address")
 
 # Fields compared to decide whether an existing listing was "updated".
 _TRACKED = (
@@ -183,17 +189,39 @@ class _Context:
     details_used: int = 0  # detail pages fetched so far for the current source
 
 
+def _detail_due(existing: Any) -> bool:
+    """True if the detail page was never fetched, or not within DETAIL_REFETCH_AFTER."""
+    fetched = existing["detail_fetched_at"] if existing is not None else None
+    if not fetched:
+        return True
+    try:
+        when = datetime.strptime(fetched, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return True
+    return datetime.now(UTC) - when >= DETAIL_REFETCH_AFTER
+
+
 def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: SourceResult) -> None:
     existing = repo.get_listing(ctx.conn, raw.source, raw.source_id)
+    detail_fetched_at = existing["detail_fetched_at"] if existing is not None else None
+    if existing is not None:
+        # Seed what this page omits (price hidden, address only known from the detail page)
+        # from the stored row, so geocoding and the saved values keep what was learned.
+        for key in _KEEP_IF_MISSING:
+            attr = "price_eur" if key == "price" else key
+            if getattr(raw, attr) is None and existing[key] is not None:
+                setattr(raw, attr, existing[key])
 
     if raw.lat is None and existing is not None and existing["geo_precision"] == "exact":
         raw.lat, raw.lon = existing["lat"], existing["lon"]  # coordinates never change; reuse
     elif (
         raw.lat is None
         and hasattr(source, "parse_detail")
+        and _detail_due(existing)
         and ctx.details_used < ctx.settings.scrape_max_details
     ):
         raw = _with_detail(ctx, source, raw)
+        detail_fetched_at = repo.now()  # also after a plain failure: retry in a week, not daily
 
     geo = ctx.geocoder.resolve(raw)
     if geo is not None:
@@ -235,13 +263,8 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         "geo_precision": precision,
         "thumbnail_path": thumbnail,
         "in_polygon": in_polygon,
+        "detail_fetched_at": detail_fetched_at,
     }
-    if existing is not None:
-        # A page that lacks a field this time (price hidden, area not shown) must not erase
-        # what an earlier scrape learned.
-        for key in ("price", "area_m2", "plot_ares", "rooms", "address"):
-            if values[key] is None:
-                values[key] = existing[key]
     event = ListingEvent(0, raw.source, raw.source_id, raw.url, raw.title, raw.type, raw.price_eur)
 
     if existing is None:
@@ -300,11 +323,15 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
                 raise ValueError(f"refusing to fetch off-domain url {url[:200]}")
             page = ctx.fetcher.fetch(source.name, url)
             pages += 1
-            listings, next_url = source.parse_list(page.html, page.url)
-            if not listings and next_url:
-                # The site says more pages follow, yet this one is empty: a soft block or
-                # changed markup. Stopping quietly would pass a truncated crawl off as complete.
+            listings, next_url, raw_count = source.parse_list(page.html, page.url)
+            if raw_count == 0 and next_url:
+                # The site says more pages follow, yet this one shows no cards at all: a soft
+                # block or changed markup. Stopping quietly would pass a truncated crawl off
+                # as complete. (Cards the parser dropped, e.g. all sold, do not count here.)
                 raise SiteBlocked("empty results page although a next page exists")
+            if not listings and raw_count > 0:
+                url = next_url  # every card was filtered out (sold/rented): keep paging
+                continue
             fresh = [item for item in listings if item.source_id not in seen]
             if not fresh:  # the site repeated itself (or no results): the genuine end
                 break

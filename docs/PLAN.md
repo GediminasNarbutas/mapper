@@ -111,10 +111,10 @@ These need you. Claude verifies each one at the start of M1 and stops if any is 
 
 ## M6 — Sources batch A: local agencies
 For each one: fixtures → parser tests → implementation → live smoke test → robots.txt note. Uses `docs/adding-a-source.md`.
-- [ ] pajuriobustai.lt
-- [ ] kurortont.lt
-- [ ] capital.lt (filter Palanga / Šventoji region)
-- [ ] ntpulsas.lt
+- [x] pajuriobustai.lt (Estatik HTML; robots: only /wp-admin/ disallowed; detail page adds the address; no coordinates exist)
+- [x] kurortont.lt (HTML cards, `/psl=N`; robots: no restrictions; sold cards skipped; no coordinates)
+- [x] capital.lt (Palanga landing paths per type, `?page=N`; robots allow; detail page gives coordinates; thumbnails on capitalcrm.lt)
+- [x] ntpulsas.lt (HTML cards, `/psl=N`; robots: /tmp/ and /admin/ only; no Palanga path exists, so the whole catalogue (~31 pages) is crawled and the polygon filter drops other towns)
 - **Acceptance:** all fixture tests green; each source ≥1 live listing stored (or documented blocker)
 - **Review:** `ecc:python-reviewer`
 

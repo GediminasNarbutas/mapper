@@ -35,6 +35,8 @@
 
 ## Lifecycle
 - Upsert by (source, source_id). Insert a `price_history` row whenever the price changes.
+- Detail pages: fetched only for listings without exact coordinates that were never fetched or
+  whose `detail_fetched_at` is older than 7 days; never daily for hopeless ones.
 - A listing not seen during a **successful** (not blocked) run of its source for 2 consecutive
   runs → set `removed_at`. If it reappears → clear `removed_at`.
 - Cross-site dedupe (`core/dedupe.py`): same type, distance < 50 m (or same normalized address),
@@ -44,8 +46,13 @@
 1. Save 2–3 fixture pages (search results + detail) to `tests/sources/fixtures/<site>/`.
    **Redact third-party personal data before the first commit**: seller/agent names, phone numbers
    and emails become placeholders (`+37000000000`, `redacted@example.com`, `Redacted Agency`).
-   Grep the fixtures for `@`, `+370`/`86…` phone patterns and contact objects. Never commit
-   unredacted contact data, even temporarily, since git history keeps it.
+   Also redact: `author-name` and `/author/<slug>/` (WordPress author blocks, "kuriuos parašė"
+   titles), `seller`, `agent`, `broker` fields and visible seller lines, person-schema
+   `itemprop="name"` blocks, broker names in descriptions/meta keywords, profile photos named
+   after people, social profile ids, and nonces/CSRF tokens (set to `redacted`).
+   Run `uv run python scripts/check_fixtures.py` (must exit 0; `tests/unit/test_check_fixtures.py`
+   runs it in `uv run pytest`) and grep for `@`, `+370`/`86…` phone patterns and contact
+   objects. Never commit unredacted contact data, even temporarily, since git history keeps it.
 2. Implement `app/scraping/sources/<site>.py` (implements `Source`).
 3. Fixture tests first (TDD), then a single live smoke test.
 4. Register in the sources list in settings. Each source has an enable/disable toggle.

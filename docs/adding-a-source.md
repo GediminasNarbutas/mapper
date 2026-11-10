@@ -33,7 +33,18 @@ geocoding, upsert, price history, removal detection, thumbnails). The reference 
 
    Save at least: one results page per type, the last results page of one type (no next link), and
    one detail page if you need `parse_detail`. Full HTML is fine. Fixtures are public pages and
-   are committed.
+   are committed, **after redaction**: run `uv run python scripts/check_fixtures.py` before the
+   first commit (it must exit 0; `tests/unit/test_check_fixtures.py` runs it over every committed
+   fixture, so `uv run pytest` catches later leaks). Redact, with the placeholders
+   `Redacted Agent`, `Redacted Agency`, `redacted@example.com`, `+37000000000`, `redacted`:
+   - person names in `seller`, `agent`, `broker`, `manager`, `consultant` and contact objects
+     (data-page JSON, `&quot;seller&quot;:&quot;...&quot;`, and the visible seller line of cards);
+   - WordPress author blocks: `author-name`, `/author/<slug>/` links, the "kuriuos parašė <name>"
+     link title, any person-schema block (`itemtype=".../Person"` with `itemprop="name"`);
+   - broker names in descriptions and SEO meta keywords ("... BROKERĮ <name>", "brokere <name>");
+   - profile photos named after people, social profile ids (`facebook.com/<id>`);
+   - WordPress/Laravel nonces and CSRF tokens (`..._nonce` values, `csrf-token`), set to `redacted`;
+   - emails, `tel:` values and phone patterns, Cloudflare `data-cfemail` blobs, API keys (`AIza...`).
 4. **Look for structured data before touching CSS classes.** In order of preference: embedded
    JSON (Inertia `data-page`, `__NEXT_DATA__`, `window.__INITIAL_STATE__`), JSON-LD
    (`<script type="application/ld+json">`), `data-*` attributes, then CSS selectors. Generated
@@ -46,8 +57,10 @@ geocoding, upsert, price history, removal detection, thumbnails). The reference 
 6. **Detail pages: only if needed.** Implement `parse_detail(html, listing)` only when the list
    page lacks coordinates or a price. The runner then fetches the detail page once per listing
    (never again once coordinates are exact) and caps it with `SCRAPE_MAX_DETAILS` per run.
-   Without coordinates the geocoder falls back to Nominatim on `address`, then to the
-   settlement centroid, so list-only sources are fine.
+   A detail page that yields no exact coordinates is refetched after 7 days at the earliest
+   (`listings.detail_fetched_at`), not on every run. Without coordinates the geocoder falls
+   back to Nominatim on `address`, then to the settlement centroid, so list-only sources are
+   fine.
 7. **Register** the module in `app/scraping/sources/__init__.py` (`ALL_SOURCES`). It is enabled by
    default; `SOURCES=a,b` in `.env` restricts the list.
 8. **Live smoke test.** Copy `tests/live/test_domoplius_live.py` (marked `live`, one page load,
@@ -67,13 +80,32 @@ geocoding, upsert, price history, removal detection, thumbnails). The reference 
   plot in ares (1 are = 100 m2; convert hectares) as floats.
 - `thumbnail_url` should be the site's thumbnail-sized image (the runner downloads it as-is, max
   2 MB, `image/*` only; there is no image resizing).
-- `parse_list` raises (for example `ValueError`) when the page has no results data at all. The run
-  records the source as `failed` and nothing is counted as removed. An empty but valid results page
-  returns `([], None)`. If every search URL yields zero listings, the runner treats it as a soft
+- `parse_list` returns `(listings, next_url, raw_count)`. `raw_count` is the number of listing
+  cards the page showed before the parser dropped any (sold, rented, no id). It raises (for
+  example `ValueError`) when the page has no results data at all. The run records the source as
+  `failed` and nothing is counted as removed. An empty but valid results page returns
+  `([], None, 0)`. If every search URL yields zero listings, the runner treats it as a soft
   block.
 - Do not sleep, retry or paginate yourself: the runner and `BrowserFetcher` own politeness
   (>= 3 s + 0-3 s jitter per site, one page at a time, daily schedule).
 - Search URLs should keep the number of pages small: scope by municipality and type.
+
+## Gotchas found in batch A (local agencies)
+
+- `search_urls` may return several URLs per type (capital.lt has separate house and cottage
+  categories); `parse_list` must then derive the type from `page_url`, not from the search order.
+- A results page with `raw_count == 0` while a next link exists is treated as a soft block. A page
+  whose cards were all dropped by the parser (all sold) has `raw_count > 0` and is simply skipped.
+  Never filter listings out in the parser by place (e.g. "only Palanga") on sites that mix towns:
+  an all-foreign page would abort the run. Leave that to the runner's polygon filter.
+- `parse_detail` runs for each listing without exact coordinates that was never fetched or was
+  last fetched over 7 days ago (capped by `SCRAPE_MAX_DETAILS`). Fields the list page omits
+  (e.g. an address only the detail page knows) are seeded from the stored row. Implement it only when the detail page adds something worth that cost
+  (coordinates, or an address the list lacks on a very small site).
+- Thumbnails hosted on another domain need that host in `image_hosts` (capital.lt: capitalcrm.lt).
+- Restrict a run with `SOURCES=a,b`; `docker-compose.yml` passes it through from the shell/.env.
+- Fixture redaction: trim pages that embed broker/agent data to the parts the parser needs, and
+  run `scripts/check_fixtures.py` (see recipe step 3 for what it covers).
 
 ## Skeleton
 
@@ -105,10 +137,11 @@ class MySite:
     def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
         return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
 
-    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None]:
+    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
         listings: list[RawListing] = []
-        for card in soup.select("..."):  # prefer embedded JSON over selectors where possible
+        cards = soup.select("...")  # prefer embedded JSON over selectors where possible
+        for card in cards:
             listings.append(
                 RawListing(
                     source=self.name,
@@ -121,7 +154,7 @@ class MySite:
             )
         link = soup.select_one("a[rel=next]")
         next_url = urljoin(page_url, link["href"]) if link else None
-        return listings, next_url
+        return listings, next_url, len(cards)  # len(cards) = raw count, before any filtering
 
     # Optional, only if list pages lack coordinates:
     # def parse_detail(self, html: str, listing: RawListing) -> RawListing:

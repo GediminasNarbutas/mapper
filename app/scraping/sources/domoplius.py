@@ -139,9 +139,10 @@ class Domoplius:
     def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
         return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
 
-    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None]:
+    def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         props = _page_props(html)
-        listings = [parsed for item in props.get("properties", []) if (parsed := _to_listing(item))]
+        items = props.get("properties", [])
+        listings = [parsed for item in items if (parsed := _to_listing(item))]
         paging = props.get("pagination") or {}
         next_url = None
         if paging.get("current_page", 1) < paging.get("last_page", 1):
@@ -149,7 +150,7 @@ class Domoplius:
             # allows the clean path plus ?page=N.
             path = urlsplit(page_url).path
             next_url = f"{BASE}{path}?page={int(paging['current_page']) + 1}"
-        return listings, next_url
+        return listings, next_url, len(items)
 
     def parse_detail(self, html: str, listing: RawListing) -> RawListing:
         """Add coordinates from the detail page; everything else stays as the list said."""

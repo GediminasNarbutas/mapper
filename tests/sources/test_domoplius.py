@@ -19,7 +19,8 @@ def load(name: str) -> str:
 
 
 def parse(name: str) -> tuple[list[RawListing], str | None]:
-    return SOURCE.parse_list(load(name), LIST_URL)
+    listings, next_url, _ = SOURCE.parse_list(load(name), LIST_URL)
+    return listings, next_url
 
 
 def test_search_urls_are_clean_palanga_paths_without_query_strings() -> None:
@@ -162,7 +163,7 @@ def test_off_domain_thumbnail_is_dropped_and_relative_one_kept() -> None:
         ],
         {},
     )
-    listings, _ = SOURCE.parse_list(page, LIST_URL)
+    listings, _, _ = SOURCE.parse_list(page, LIST_URL)
     assert [i.thumbnail_url for i in listings] == [
         None,
         None,
@@ -172,8 +173,14 @@ def test_off_domain_thumbnail_is_dropped_and_relative_one_kept() -> None:
 
 def test_next_url_is_built_from_current_path_not_from_page_data() -> None:
     pagination = {"current_page": 1, "last_page": 3, "base_url": "https://evil.example/x"}
-    _, next_url = SOURCE.parse_list(_page([], pagination), LIST_URL)
+    _, next_url, _ = SOURCE.parse_list(_page([], pagination), LIST_URL)
     assert next_url == LIST_URL + "?page=2"
     pagination["current_page"] = 2
-    _, next_url = SOURCE.parse_list(_page([], pagination), LIST_URL + "?page=2")
+    _, next_url, _ = SOURCE.parse_list(_page([], pagination), LIST_URL + "?page=2")
     assert next_url == LIST_URL + "?page=3"
+
+
+def test_raw_count_is_the_number_of_cards_on_the_page() -> None:
+    listings, _, raw_count = SOURCE.parse_list(load("list_apartments_p1.html"), LIST_URL)
+    assert raw_count == len(listings) == 20
+    assert SOURCE.parse_list(_page([], {"current_page": 1, "last_page": 1}), LIST_URL)[2] == 0

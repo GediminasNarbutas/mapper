@@ -13,6 +13,11 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def now() -> str:
+    """Current UTC time in the format stored in all timestamp columns."""
+    return _now()
+
+
 # ---- areas -------------------------------------------------------------------------------
 # Every save inserts a NEW row and makes it the only default, so old rows are the history.
 # Reverting copies an old row into a new row (instead of flipping the flag on the old one),
@@ -187,7 +192,7 @@ def list_runs(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
 LISTING_COLUMNS = (
     "id, source, source_id, url, title, type, price, area_m2, plot_ares, rooms, address,"
     " lat, lon, geo_precision, thumbnail_path, first_seen, last_seen, removed_at,"
-    " missed_runs, in_polygon"
+    " missed_runs, in_polygon, detail_fetched_at"
 )
 
 
@@ -205,10 +210,10 @@ def insert_listing(conn: sqlite3.Connection, values: dict[str, Any]) -> int:
         cur = conn.execute(
             "INSERT INTO listings (source, source_id, url, title, type, price, area_m2,"
             " plot_ares, rooms, address, lat, lon, geo_precision, thumbnail_path, in_polygon,"
-            " first_seen, last_seen) VALUES (:source, :source_id, :url, :title, :type, :price,"
-            " :area_m2, :plot_ares, :rooms, :address, :lat, :lon, :geo_precision,"
-            " :thumbnail_path, :in_polygon, :now, :now)",
-            {**values, "now": now},
+            " detail_fetched_at, first_seen, last_seen) VALUES (:source, :source_id, :url,"
+            " :title, :type, :price, :area_m2, :plot_ares, :rooms, :address, :lat, :lon,"
+            " :geo_precision, :thumbnail_path, :in_polygon, :detail_fetched_at, :now, :now)",
+            {"detail_fetched_at": None, **values, "now": now},
         )
         listing_id = int(cur.lastrowid)
         if values["price"] is not None:
@@ -230,9 +235,10 @@ def update_listing(
             "UPDATE listings SET url = :url, title = :title, type = :type, price = :price,"
             " area_m2 = :area_m2, plot_ares = :plot_ares, rooms = :rooms, address = :address,"
             " lat = :lat, lon = :lon, geo_precision = :geo_precision,"
-            " thumbnail_path = :thumbnail_path, in_polygon = :in_polygon, last_seen = :now,"
+            " thumbnail_path = :thumbnail_path, in_polygon = :in_polygon,"
+            " detail_fetched_at = :detail_fetched_at, last_seen = :now,"
             " missed_runs = 0, removed_at = NULL WHERE id = :id",
-            {**values, "now": now, "id": listing_id},
+            {"detail_fetched_at": None, **values, "now": now, "id": listing_id},
         )
         if new_price is not None:
             conn.execute(
