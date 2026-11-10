@@ -1,6 +1,7 @@
 """Logging setup: app events reach stdout and the rotating file, secrets never do."""
 
 import logging
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -92,3 +93,25 @@ def test_no_secret_appears_in_logs_for_a_run_with_notifications(
         assert "SECRET-TOKEN" not in text
         assert "discord.example/api/webhooks" not in text
         assert settings.app_password not in text
+
+
+@pytest.mark.usefixtures("clean_root_logger")
+def test_uvicorn_style_double_lookup_of_the_app_reuses_one_instance(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """uvicorn resolves "app.main:app" twice; the secrets are gone from os.environ after the
+    first load, so the second lookup must not build the app again."""
+    import app.main as main
+
+    monkeypatch.chdir(tmp_path)  # no .env to pick up
+    monkeypatch.setenv("APP_USER", "u")
+    monkeypatch.setenv("APP_PASSWORD", "x" * 12)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(main, "_app", None)
+    old_umask = os.umask(0o022)  # create_app sets umask 077 for the whole process
+    try:
+        first = main.app
+        second = main.app
+    finally:
+        os.umask(old_umask)
+    assert first is second

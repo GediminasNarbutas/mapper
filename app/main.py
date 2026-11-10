@@ -97,9 +97,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
+_app: FastAPI | None = None
+
+
 def __getattr__(name: str) -> FastAPI:
     # Lets `uvicorn app.main:app` work without building the app (and reading .env) when this
     # module is merely imported, e.g. by tests.
     if name == "app":
-        return create_app()
+        # uvicorn resolves "app.main:app" twice (once to validate, once to serve). load_settings
+        # removes the secrets from os.environ, so a second create_app() would not find the
+        # password: build once and hand out the same instance.
+        global _app
+        if _app is None:
+            _app = create_app()
+        return _app
     raise AttributeError(name)
