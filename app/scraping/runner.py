@@ -365,23 +365,31 @@ def _solve_blocked_source(
     waiting human never delays the rest of the run."""
     settings = ctx.settings
     with virtual_display(settings.in_container, settings.vnc_port) as display:
-        ctx.fetcher.begin_solve(source.name, blocked_url, display)
-        solve = captcha.registry.begin(source.name, blocked_url, settings.captcha_timeout_min * 60)
+        solve = None
         try:
+            ctx.fetcher.begin_solve(source.name, blocked_url, display.name if display else None)
+            solve = captcha.registry.begin(
+                source.name,
+                blocked_url,
+                settings.captcha_timeout_min * 60,
+                vnc_password=display.vnc_password if display else "",
+            )
             notifier.captcha_needed(source.name, reason)
             outcome = captcha.registry.wait(solve)
-            logger.info("event=solve_finished site=%s outcome=%s", source.name, outcome)
+            logger.info("event=solve_finished site=%r outcome=%s", source.name, outcome)
             if outcome != "done":
                 return None
             still = ctx.fetcher.solve_check(source.name)
             if still:
-                logger.warning("event=solve_still_blocked site=%s reason=%s", source.name, still)
+                logger.warning("event=solve_still_blocked site=%r reason=%s", source.name, still)
                 return None
             res = SourceResult(name=source.name)
             _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
             return res if res.status != "blocked" else None
         finally:
-            captcha.registry.finish(solve)
+            # Runs even when begin_solve itself failed halfway (window open, no solve yet).
+            if solve is not None:
+                captcha.registry.finish(solve)
             ctx.fetcher.end_solve(source.name)  # back to headless for later runs
 
 
@@ -439,7 +447,7 @@ def run_scrape(
             try:
                 solved = _solve_blocked_source(ctx, source, blocked_url, reason, notifier)
             except Exception:  # noqa: BLE001 - e.g. no display tools: the source just stays blocked
-                logger.exception("event=solve_failed site=%s", source.name)
+                logger.exception("event=solve_failed site=%r", source.name)
                 continue
             if solved is not None:
                 result.sources[index] = solved

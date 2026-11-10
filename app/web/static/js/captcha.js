@@ -41,13 +41,17 @@ function finished(text) {
 async function connectVnc() {
   const tokenResponse = await api("/api/captcha/" + encodeURIComponent(site) + "/token", "POST");
   if (!tokenResponse.ok) throw new Error("Could not get a viewer token (" + tokenResponse.status + ")");
-  const { token } = await tokenResponse.json();
+  const { token, vnc_password: vncPassword } = await tokenResponse.json();
   // Loaded only when needed: noVNC is not used in local mode.
   const { default: RFB } = await import("/static/vendor/novnc-1.7.0/core/rfb.js");
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const url = scheme + "://" + location.host + "/captcha/ws/" + encodeURIComponent(site);
-  // The one-time token travels as a WebSocket subprotocol, not in the URL.
-  rfb = new RFB(screen, url, { wsProtocols: ["mapper." + token] });
+  // The one-time token travels as a WebSocket subprotocol, not in the URL. The per-solve VNC
+  // password stays in memory: it is given to noVNC for x11vnc's login and shown nowhere.
+  rfb = new RFB(screen, url, {
+    wsProtocols: ["mapper." + token],
+    credentials: { password: vncPassword },
+  });
   rfb.scaleViewport = true;
   rfb.addEventListener("connect", () => {
     screen.dataset.state = "connected";

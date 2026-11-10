@@ -117,3 +117,73 @@ def test_invalid_site_name_is_rejected(tmp_path) -> None:
 
 def test_site_blocked_carries_reason() -> None:
     assert SiteBlocked("HTTP 403").reason == "HTTP 403"
+
+
+# ---- minimal browser environment (M5 security review) ----------------------------------------
+
+SECRETS = {
+    "APP_PASSWORD": "super-secret-password",
+    "APP_USER": "admin",
+    "DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1/TOKEN",
+    "SOME_OTHER_TOKEN": "x",
+}
+
+
+def test_browser_env_has_only_what_chromium_needs() -> None:
+    from app.scraping.browser import browser_env
+
+    environ = {
+        **SECRETS,
+        "PATH": "/usr/bin",
+        "HOME": "/app/data/home",
+        "LANG": "C.UTF-8",
+        "TZ": "Europe/Vilnius",
+        "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
+        "DISPLAY": ":0",
+    }
+    env = browser_env(":99", environ)
+    assert env["DISPLAY"] == ":99"  # the solve display wins over the inherited one
+    assert env["PATH"] == "/usr/bin" and env["HOME"] == "/app/data/home"
+    assert env["PLAYWRIGHT_BROWSERS_PATH"] == "/ms-playwright"
+    for name in SECRETS:
+        assert name not in env
+    assert set(env) <= set(environ) | {"DISPLAY"}
+
+
+def test_browser_env_without_display_keeps_inherited_one_only_if_listed() -> None:
+    from app.scraping.browser import browser_env
+
+    assert "DISPLAY" not in browser_env(None, {"PATH": "/bin"})
+    assert browser_env(None, {"PATH": "/bin", "DISPLAY": ":0"})["DISPLAY"] == ":0"
+
+
+@pytest.mark.parametrize("headed", [False, True])
+def test_launch_never_inherits_the_app_environment(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, headed: bool
+) -> None:
+    for name, value in SECRETS.items():
+        monkeypatch.setenv(name, value)
+    launched: dict = {}
+
+    class FakeChromium:
+        def launch_persistent_context(self, profile, **kwargs):
+            launched.update(kwargs)
+
+            class Ctx:
+                def set_default_navigation_timeout(self, ms):
+                    pass
+
+            return Ctx()
+
+    class FakePlaywright:
+        chromium = FakeChromium()
+
+    fetcher = BrowserFetcher(tmp_path)
+    fetcher._playwright = FakePlaywright()
+    if headed:
+        fetcher._headed.add("site")
+        fetcher._display = ":99"
+    fetcher._context("site")
+    assert "env" in launched
+    assert not set(SECRETS) & set(launched["env"])
+    assert not any("super-secret" in v or "TOKEN" in v for v in launched["env"].values())

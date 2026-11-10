@@ -13,7 +13,7 @@ import os
 import random
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +39,34 @@ BLOCK_MARKERS = (
     "just a moment...",
     "attention required! | cloudflare",
 )
+
+
+# Environment variables Chromium may inherit. Everything else is dropped: Chromium loads hostile
+# pages, and a compromised renderer or a hijacked headed window (file:///proc/self/environ) must
+# never find APP_PASSWORD or DISCORD_WEBHOOK_URL there. Upper-case; matched case-insensitively.
+BROWSER_ENV_ALLOWED = frozenset(
+    {
+        "PATH", "HOME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
+        "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+        "XDG_DATA_HOME", "PLAYWRIGHT_BROWSERS_PATH",
+        # Windows (local dev)
+        "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA",
+        "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMSPEC",
+        "PATHEXT", "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "COMPUTERNAME",
+        "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+    }
+)  # fmt: skip
+
+
+def browser_env(display: str | None, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The explicit environment for Chromium: an allow-listed copy of `environ` (default
+    os.environ), with DISPLAY forced to `display` when a virtual display is in use."""
+    source = os.environ if environ is None else environ
+    env = {k: v for k, v in source.items() if k.upper() in BROWSER_ENV_ALLOWED}
+    if display:
+        env["DISPLAY"] = display
+    return env
 
 
 class SiteBlocked(Exception):
@@ -124,6 +152,7 @@ class BrowserFetcher:
         # (None = the desktop, i.e. local dev).
         self._headed: set[str] = set()
         self._display: str | None = None
+        self._solve_url: str | None = None  # the page the headed window is opened on
 
     def _context(self, site: str) -> Any:
         if site in self._contexts:
@@ -145,14 +174,18 @@ class BrowserFetcher:
         if headed:
             # A human works in this window: natural size, not Playwright's fixed viewport.
             options["no_viewport"] = True
-            options["args"] = ["--window-position=0,0", "--window-size=1280,900"]
-            if self._display:
-                options["env"] = {**os.environ, "DISPLAY": self._display}
+            args = ["--window-position=0,0", "--window-size=1280,900"]
+            # App mode: no address bar or tabs, so the human cannot be steered (or tempted) into
+            # typing or opening other URLs in the window; they only solve the challenge.
+            if self._solve_url and self._solve_url.split(":", 1)[0] in ("http", "https", "data"):
+                args.append(f"--app={self._solve_url}")
+            options["args"] = args
         ctx = self._playwright.chromium.launch_persistent_context(
             str(profile),
             headless=self.headless and not headed,
             chromium_sandbox=os.environ.get("IN_CONTAINER") != "1",
             locale="lt-LT",
+            env=browser_env(self._display if headed else None),
             **options,
         )
         ctx.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
@@ -164,7 +197,7 @@ class BrowserFetcher:
         self.limiter.wait(site)
         ctx = self._context(site)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        logger.info("fetch site=%s url=%s", site, url)
+        logger.info("fetch site=%r url=%s", site, url)
         response = page.goto(url, wait_until="domcontentloaded")
         # Give client-side redirects / challenge scripts a moment before reading the DOM.
         page.wait_for_timeout(1000)
@@ -185,12 +218,13 @@ class BrowserFetcher:
         self._close_context(site)
         self._headed.add(site)
         self._display = display
+        self._solve_url = url
         ctx = self._context(site)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         try:
             page.goto(url, wait_until="domcontentloaded")
         except Exception as exc:  # noqa: BLE001 - the window is still useful (user can navigate)
-            logger.warning("event=solve_goto_failed site=%s error=%s", site, type(exc).__name__)
+            logger.warning("event=solve_goto_failed site=%r error=%s", site, type(exc).__name__)
 
     def solve_check(self, site: str) -> str | None:
         """Block reason if the headed page still shows a challenge, else None."""
@@ -206,6 +240,7 @@ class BrowserFetcher:
         self._close_context(site)
         self._headed.discard(site)
         self._display = None
+        self._solve_url = None
 
     def _close_context(self, site: str) -> None:
         ctx = self._contexts.pop(site, None)

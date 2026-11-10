@@ -28,7 +28,7 @@ services:
     # live under HOME=/app/data/home.
     read_only: true
     tmpfs:
-      - /tmp:size=256m,mode=1777
+      - /tmp:size=256m,mode=1777,nosuid,nodev
     init: true
     security_opt:
       - no-new-privileges:true

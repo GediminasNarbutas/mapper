@@ -153,6 +153,9 @@ def test_display_failure_does_not_crash_the_run(solving, monkeypatch) -> None:
     result = go(solving, two_sources(), fetcher, notifier=RecordingNotifier())
     statuses = [(s.name, s.status) for s in result.sources]
     assert statuses == [("blocked", "blocked"), ("healthy", "ok")]
+    # begin_solve died halfway: the headed window / display state must still be torn down
+    assert fetcher.events == ["end:blocked"]
+    assert registry.pending() == []
 
 
 def test_run_end_notification_gets_events_and_failures(settings, conn) -> None:

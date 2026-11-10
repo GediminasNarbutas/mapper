@@ -5,7 +5,8 @@ requests, so `authorize_websocket` repeats every check itself (client IP, Host a
 Origin, failed-login lockout, credentials). Browsers cannot attach an Authorization header to
 `new WebSocket(...)`, so the page first POSTs /api/captcha/<site>/token (a normal route, covered
 by the middleware: Basic auth + same-origin) and offers the returned one-time token as a
-WebSocket subprotocol (kept out of the URL and thus out of access logs).
+WebSocket subprotocol (kept out of the URL and thus out of access logs). The same response carries
+the per-solve VNC password, which noVNC needs to log in to x11vnc (see scraping/display.py).
 """
 
 import asyncio
@@ -131,7 +132,7 @@ def authorize_websocket(websocket: WebSocket, site: str) -> tuple[bool, str | No
         return False, None, "no pending solve"
     if _viewers.get(site, 0) >= VIEWERS_PER_SITE:
         return False, None, "viewer already connected"
-    return True, subprotocol, ""
+    return True, subprotocol, ""  # the caller reserves the viewer slot, with no await in between
 
 
 async def _pump_ws_to_vnc(websocket: WebSocket, writer: asyncio.StreamWriter) -> None:
@@ -164,18 +165,21 @@ async def _until_solve_ends(site: str) -> None:
 async def captcha_ws(websocket: WebSocket, site: str) -> None:
     allowed, subprotocol, reason = authorize_websocket(websocket, site)
     if not allowed:
-        logger.warning("event=captcha_ws_rejected site=%s reason=%s", site[:40], reason)
+        logger.warning("event=captcha_ws_rejected site=%r reason=%s", site[:40], reason)
         await websocket.close(code=CLOSE_POLICY)  # before accept: the handshake gets HTTP 403
         return
     settings: Settings = websocket.app.state.settings
-    try:
-        reader, writer = await asyncio.open_connection("127.0.0.1", settings.vnc_port)
-    except OSError:
-        logger.warning("event=captcha_ws_no_vnc site=%s", site)
-        await websocket.close(code=1011)
-        return
+    # Reserve the slot NOW, synchronously after the check in authorize_websocket: awaiting the
+    # VNC connection first would let a second upgrade slip through the same check.
     _viewers[site] = _viewers.get(site, 0) + 1
+    writer: asyncio.StreamWriter | None = None
     try:
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", settings.vnc_port)
+        except OSError:
+            logger.warning("event=captcha_ws_no_vnc site=%r", site)
+            await websocket.close(code=1011)
+            return
         await websocket.accept(subprotocol=subprotocol)
         tasks = [
             asyncio.create_task(_pump_ws_to_vnc(websocket, writer)),
@@ -192,7 +196,8 @@ async def captcha_ws(websocket: WebSocket, site: str) -> None:
         pass
     finally:
         _viewers[site] = _viewers.get(site, 1) - 1
-        writer.close()
+        if writer is not None:
+            writer.close()
         if websocket.client_state == WebSocketState.CONNECTED:
             try:
                 await websocket.close()
@@ -246,5 +251,13 @@ def solve_cancel(site: str) -> dict[str, str]:
 
 @router.post("/api/captcha/{site}/token")
 def issue_token(site: str, request: Request) -> dict[str, Any]:
-    _pending_or_404(site)
-    return {"token": request.app.state.captcha_tokens.issue(site), "expires_in": int(TOKEN_TTL_S)}
+    solve = _pending_or_404(site)
+    body: dict[str, Any] = {
+        "token": request.app.state.captcha_tokens.issue(site),
+        "expires_in": int(TOKEN_TTL_S),
+    }
+    # The VNC password goes only to the authenticated page (never into a URL, the list endpoint
+    # or the logs); noVNC answers x11vnc's password challenge with it.
+    if solve.vnc_password and request.app.state.settings.in_container:
+        body["vnc_password"] = solve.vnc_password
+    return body

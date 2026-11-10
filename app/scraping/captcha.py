@@ -23,6 +23,9 @@ class PendingSolve:
     started_at: float
     deadline: float
     outcome: str = "pending"  # pending / done / cancelled / timeout
+    # This solve's VNC password (see display.py). Secret: handed out only by the authenticated
+    # token endpoint; repr=False keeps it out of logs and tracebacks.
+    vnc_password: str = field(default="", repr=False)
     _event: threading.Event = field(default_factory=threading.Event, repr=False)
 
     @property
@@ -37,9 +40,15 @@ class SolveRegistry:
         self._lock = threading.Lock()
         self._solves: dict[str, PendingSolve] = {}
 
-    def begin(self, site: str, url: str, timeout_s: float) -> PendingSolve:
+    def begin(self, site: str, url: str, timeout_s: float, vnc_password: str = "") -> PendingSolve:
         now = self._clock()
-        solve = PendingSolve(site=site, url=url, started_at=now, deadline=now + timeout_s)
+        solve = PendingSolve(
+            site=site,
+            url=url,
+            started_at=now,
+            deadline=now + timeout_s,
+            vnc_password=vnc_password,
+        )
         with self._lock:
             self._solves[site] = solve
         return solve

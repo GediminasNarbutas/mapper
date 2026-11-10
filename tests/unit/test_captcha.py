@@ -300,3 +300,78 @@ def test_ws_failed_basic_logins_feed_the_lockout(ws_client, auth) -> None:
     for _ in range(5):
         assert_rejected(connect(ws_client, headers=bad))
     assert ws_client.get("/", auth=auth).status_code == 429
+
+
+# ---- VNC password, viewer slot race, log hygiene (M5 security review) -------------------------
+
+
+def test_token_response_carries_the_vnc_password_only_there(ws_client, auth) -> None:
+    registry.begin(SITE, "https://domoplius.lt", 600, vnc_password="Ab3dEf9h")
+    body = ws_client.post(f"/api/captcha/{SITE}/token", auth=auth, headers=ORIGIN).json()
+    assert body["vnc_password"] == "Ab3dEf9h"
+    assert "Ab3dEf9h" not in ws_client.get("/api/captcha", auth=auth).text
+    assert "Ab3dEf9h" not in repr(registry.get_pending(SITE))
+
+
+def test_token_response_has_no_password_outside_the_container(client: TestClient, auth) -> None:
+    registry.begin(SITE, "https://domoplius.lt", 600, vnc_password="Ab3dEf9h")
+    body = client.post(f"/api/captcha/{SITE}/token", auth=auth, headers=ORIGIN).json()
+    assert "vnc_password" not in body
+
+
+def test_viewer_slot_is_reserved_before_the_vnc_connection_is_awaited(
+    ws_client, auth, monkeypatch
+) -> None:
+    """Two simultaneous upgrades must not both pass the viewer check while the first one is
+    still awaiting its VNC connection."""
+    import time
+
+    real = asyncio.open_connection
+
+    async def slow_open(*args, **kwargs):
+        await asyncio.sleep(0.5)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(captcha_api.asyncio, "open_connection", slow_open)
+    start_solve()
+    tokens = [issue_token(ws_client, auth), issue_token(ws_client, auth)]
+    results: list[str] = []
+
+    def attempt(token: str) -> None:
+        try:
+            with connect(ws_client, token) as ws:
+                results.append("accepted")
+                time.sleep(1.0)  # keep the first viewer connected
+                ws.close()
+        except WebSocketDisconnect:
+            results.append("rejected")
+
+    threads = [threading.Thread(target=attempt, args=(t,)) for t in tokens]
+    threads[0].start()
+    time.sleep(0.15)  # the first handshake is now inside slow_open
+    threads[1].start()
+    for t in threads:
+        t.join(10)
+    assert sorted(results) == ["accepted", "rejected"]
+
+
+def test_viewer_slot_is_released_when_the_vnc_connection_fails(settings, auth) -> None:
+    dead = dataclasses.replace(settings, in_container=True, vnc_port=1)  # nothing listens there
+    with TestClient(create_app(dead), client=("127.0.0.1", 50000)) as c:
+        start_solve()
+        with pytest.raises(WebSocketDisconnect), connect(c, issue_token(c, auth)):
+            pass
+        assert captcha_api._viewers.get(SITE, 0) == 0
+
+
+def test_site_names_are_logged_with_repr(ws_client, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    with (
+        pytest.raises(WebSocketDisconnect),
+        ws_client.websocket_connect("/captcha/ws/evil%0Afake-line", headers=dict(ORIGIN)),
+    ):
+        pass
+    messages = [r.getMessage() for r in caplog.records if "captcha_ws_rejected" in r.getMessage()]
+    assert messages and all("\n" not in m for m in messages)
