@@ -114,10 +114,11 @@ def list_listings(
     """Listings inside the current search area. Removed ones are hidden unless
     status=removed or include_removed=true.
 
-    With group_by (default) a group of duplicates is one item: its representative (best
-    position precision, then oldest), plus group_size and group_sources. Filters are evaluated
-    on the representative, so e.g. a price filter looks at the representative's price. With
-    group_by=false every ad is returned; group_size/group_sources still describe its group."""
+    With group_by (default) a group of duplicates is one item: its representative (among the
+    members inside the area: best position precision, then oldest), plus group_size and
+    group_sources. Filters are evaluated on the representative, so e.g. a price filter looks at
+    the representative's price. With group_by=false every ad is returned;
+    group_size/group_sources still describe its group."""
     for low, high, name in (
         (price_min, price_max, "price"),
         (area_min, area_max, "area"),
@@ -143,12 +144,10 @@ def list_listings(
         group_by=group_by,
         limit=limit,
     )
-    sources_by_group = repo.group_sources(_db(request))
-    items = []
-    for row in rows:
-        sources = sources_by_group.get(row["group_id"]) or [row["source"]]
-        items.append({**_public(row), "group_size": len(sources), "group_sources": sources})
-    return items
+    return [
+        {**_public(row), "group_size": row["group_size"], "group_sources": row["group_sources"]}
+        for row in rows
+    ]
 
 
 @router.get("/listings/{listing_id}")

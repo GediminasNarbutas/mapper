@@ -321,9 +321,10 @@ def recompute_groups(conn: sqlite3.Connection) -> int:
 
 
 def group_members(conn: sqlite3.Connection, group_id: int) -> list[sqlite3.Row]:
-    """(id, source) of the active members of one group, oldest first."""
+    """The active members of one group, oldest first, with the columns link_strength reads."""
     return conn.execute(
-        "SELECT id, source FROM listings WHERE group_id = ? AND removed_at IS NULL ORDER BY id",
+        "SELECT id, source, type, price, area_m2, plot_ares, address, lat, lon, geo_precision"
+        " FROM listings WHERE group_id = ? AND removed_at IS NULL ORDER BY id",
         (group_id,),
     ).fetchall()
 
@@ -333,13 +334,12 @@ def get_group_id(conn: sqlite3.Connection, listing_id: int) -> int | None:
     return row["group_id"] if row else None
 
 
-def group_sources(conn: sqlite3.Connection) -> dict[int, list[str]]:
-    """{group_id: sources of its active members} for every group, for the UI."""
-    with _area_write_lock:
-        rows = conn.execute(
-            "SELECT group_id, source FROM listings"
-            " WHERE group_id IS NOT NULL AND removed_at IS NULL ORDER BY id"
-        ).fetchall()
+def _group_sources(conn: sqlite3.Connection) -> dict[int, list[str]]:
+    """{group_id: sources of its active members}, oldest member first. Caller holds the lock."""
+    rows = conn.execute(
+        "SELECT group_id, source FROM listings"
+        " WHERE group_id IS NOT NULL AND removed_at IS NULL ORDER BY id"
+    ).fetchall()
     result: dict[int, list[str]] = {}
     for row in rows:
         result.setdefault(row["group_id"], []).append(row["source"])
@@ -361,11 +361,13 @@ _UI_COLUMNS = (
 )
 
 
-# A listing is its group's representative when no other active member of the group beats it:
-# exact positions first, then geocoded, then the rest; ties go to the oldest (lowest id).
+# A listing is its group's representative when no other active member of the group INSIDE the
+# area beats it: exact positions first, then geocoded, then the rest; ties go to the oldest
+# (lowest id). Members outside the area never represent, so a group is visible when any active
+# member is inside. Used together with `l.in_polygon = 1` on the listing itself.
 _IS_REPRESENTATIVE = (
     "(l.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM listings m WHERE m.group_id = l.group_id"
-    " AND m.removed_at IS NULL AND m.id != l.id AND"
+    " AND m.removed_at IS NULL AND m.in_polygon = 1 AND m.id != l.id AND"
     " (CASE m.geo_precision WHEN 'exact' THEN 0 WHEN 'geocoded' THEN 1 ELSE 2 END, m.id) <"
     " (CASE l.geo_precision WHEN 'exact' THEN 0 WHEN 'geocoded' THEN 1 ELSE 2 END, l.id)))"
 )
@@ -391,9 +393,13 @@ def list_listings(
     """Listings inside the default area (in_polygon = 1), filtered. `since` is an ISO timestamp
     in the DB's own format; only listings first seen after it are returned.
 
-    group_by: show one row per duplicate group, its representative (best position precision,
-    then oldest). Filters apply to that representative row only: a group matches when its
-    representative does."""
+    group_by: show one row per duplicate group, its representative: among the active members
+    inside the area, the best position precision, then the oldest. A group is visible when any
+    active member is inside. Filters apply to that representative row only: a group matches
+    when its representative does.
+
+    Every row carries group_size and group_sources (the sources of ALL active members of its
+    group, outside the area too), read under the same lock as the rows themselves."""
     where = ["l.in_polygon = 1"]
     if group_by:
         where.append(_IS_REPRESENTATIVE)
@@ -432,7 +438,13 @@ def list_listings(
     )
     params.append(limit)
     with _area_write_lock:  # see get_listing_detail
-        return [dict(r) for r in conn.execute(sql, params)]
+        rows = [dict(r) for r in conn.execute(sql, params)]
+        sources_by_group = _group_sources(conn)
+    for row in rows:
+        group = sources_by_group.get(row["group_id"]) or [row["source"]]
+        row["group_size"] = len(group)
+        row["group_sources"] = group
+    return rows
 
 
 def get_listing_detail(conn: sqlite3.Connection, listing_id: int) -> dict[str, Any] | None:

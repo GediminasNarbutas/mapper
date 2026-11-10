@@ -323,3 +323,34 @@ def test_removed_members_do_not_count(client, auth, ids, settings) -> None:
     rows = get(client, auth)
     house = next(r for r in rows if r["id"] == ids["house"])
     assert house["group_size"] == 1  # the group shrank to one active member
+
+
+def test_group_with_best_member_outside_polygon_shows_the_inside_member(
+    client, auth, ids, settings
+) -> None:
+    # apt is the oldest and the only exact one, but it lies outside the area: house represents.
+    make_group(settings, ids, "apt", "house")
+    set_listing(settings, ids["apt"], in_polygon=0)
+    rows = get(client, auth)
+    shown = names(rows, ids)
+    assert "house" in shown and "apt" not in shown
+    house = next(r for r in rows if r["id"] == ids["house"])
+    assert house["group_size"] == 2  # still describes the whole group
+    assert house["group_sources"] == ["domoplius", "domoplius"]
+
+
+def test_group_is_hidden_when_no_active_member_is_inside(client, auth, ids, settings) -> None:
+    make_group(settings, ids, "apt", "house")
+    set_listing(settings, ids["apt"], in_polygon=0)
+    set_listing(settings, ids["house"], in_polygon=0)
+    assert not names(get(client, auth), ids) & {"apt", "house"}
+
+
+def test_representative_among_inside_members_is_best_precision_then_oldest(
+    client, auth, ids, settings
+) -> None:
+    make_group(settings, ids, "apt", "house", "land")
+    set_listing(settings, ids["apt"], in_polygon=0)
+    # house is approx, land geocoded: land wins among the members inside.
+    shown = names(get(client, auth), ids)
+    assert "land" in shown and not shown & {"apt", "house"}

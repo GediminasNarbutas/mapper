@@ -139,6 +139,9 @@ class Notifier:
         also_on = getattr(event, "also_on", None)
         if also_on:  # same property on other sites (cross-site dedupe)
             description += " · also on " + ", ".join(clean(s, 40) for s in also_on)
+        possibly = getattr(event, "possibly_same_as", None)
+        if possibly:  # an older ad that might be this very property (weak match)
+            description += " · possibly the same as " + ", ".join(clean(s, 40) for s in possibly)
         embed: dict[str, Any] = {
             "title": clean(event.title, TITLE_MAX) or "Listing",
             "description": description,
@@ -161,6 +164,10 @@ class Notifier:
             suffix = f" <{safe_url(e.url)}>" if link else ""
             also = getattr(e, "also_on", None)
             also_text = " (also on " + ", ".join(clean(s, 40) for s in also) + ")" if also else ""
+            possibly = getattr(e, "possibly_same_as", None)
+            if possibly:
+                also_text += " (possibly the same as " + ", ".join(clean(s, 40) for s in possibly)
+                also_text += ")"
             lines.append(
                 f"{format_price(e.price)} · {clean(e.type, 20)} · {clean(e.title, 80)}"
                 f"{also_text}{suffix}"

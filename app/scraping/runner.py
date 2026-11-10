@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.core.dedupe import link_strength
 from app.core.geo import Ring, point_in_polygon, validate_polygon
 from app.core.notify import Notifier
 from app.core.urls import is_https_on_domain
@@ -72,7 +73,8 @@ class ListingEvent:
     type: str
     price: int | None
     old_price: int | None = None  # set for price drops
-    also_on: list[str] = field(default_factory=list)  # other sites with the same property
+    also_on: list[str] = field(default_factory=list)  # newer duplicates on other sites
+    possibly_same_as: list[str] = field(default_factory=list)  # older, only weakly linked
 
 
 @dataclass
@@ -191,19 +193,27 @@ class _Context:
 
 
 def _group_and_filter_events(conn: Any, result: RunResult) -> None:
-    """Cross-site dedupe after the sources ran, then trim the "new listing" events: a listing
-    that joined a group is the same property already known from another site, so it is only
-    announced when it is the group's oldest member (listings found in this very run on two
-    sites produce one message), and then with "also on <sites>". Price drops are untouched:
-    a drop on any member is news."""
+    """Cross-site dedupe after the sources ran, then trim the "new listing" events. A new
+    listing that has a STRONG link (see core.dedupe.link_strength) to an older member of its
+    group is the same property already known from another site: suppressed (listings found in
+    this very run on two sites produce one message, the older one's). With only a WEAK link to
+    older members it might be a different property, so it is announced "possibly the same as
+    <sites>". "also on <sites>" lists newer members. Price drops are untouched: a drop on any
+    member is news."""
     changed = repo.recompute_groups(conn)
     kept = []
     for event in result.new_in_polygon:
         group_id = repo.get_group_id(conn, event.listing_id)
         members = repo.group_members(conn, group_id) if group_id is not None else []
-        if members and members[0]["id"] != event.listing_id:
-            continue  # an older member exists: not a new property
-        event.also_on = sorted({m["source"] for m in members if m["id"] != event.listing_id})
+        me = next((m for m in members if m["id"] == event.listing_id), None)
+        older = [m for m in members if m["id"] < event.listing_id]
+        if me is not None and any(link_strength(me, m) == "strong" for m in older):
+            logger.info(
+                "event=notify_suppressed listing_id=%d group_id=%d", event.listing_id, group_id
+            )
+            continue  # an older member is certainly the same property: not new
+        event.possibly_same_as = sorted({m["source"] for m in older})
+        event.also_on = sorted({m["source"] for m in members if m["id"] > event.listing_id})
         kept.append(event)
     logger.info(
         "event=dedupe changed=%d new_suppressed=%d", changed, len(result.new_in_polygon) - len(kept)

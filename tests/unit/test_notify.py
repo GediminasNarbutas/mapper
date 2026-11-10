@@ -20,6 +20,7 @@ class Event:
     source: str = "fake"
     type: str = "apartment"
     also_on: list = field(default_factory=list)
+    possibly_same_as: list = field(default_factory=list)
 
 
 @dataclass
@@ -255,3 +256,16 @@ def test_new_listing_also_on_other_sites_says_so() -> None:
     ]
     notifier(rec).new_listings(events, DOMAINS)
     assert "(also on kampas)" in rec.bodies[0]["embeds"][0]["description"]
+
+
+def test_new_listing_possibly_same_as_older_site_says_so() -> None:
+    rec = Recorder()
+    notifier(rec).new_listings([Event(possibly_same_as=["kampas", "rinka"])], DOMAINS)
+    assert rec.bodies[0]["embeds"][0]["description"].endswith("possibly the same as kampas, rinka")
+    rec = Recorder()
+    events = [
+        Event(possibly_same_as=["kampas"], url=f"https://fake.lt/{i}")
+        for i in range(DIGEST_THRESHOLD + 1)
+    ]
+    notifier(rec).new_listings(events, DOMAINS)
+    assert "(possibly the same as kampas)" in rec.bodies[0]["embeds"][0]["description"]

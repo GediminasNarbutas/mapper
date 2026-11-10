@@ -40,7 +40,11 @@
 - A listing not seen during a **successful** (not blocked) run of its source for 2 consecutive
   runs → set `removed_at`. If it reappears → clear `removed_at`.
 - Cross-site dedupe (`core/dedupe.py`): same type, distance < 50 m (or same normalized address),
-  area within ±5 %, price within ±10 % → same `group_id`. Map shows one marker per group, with all sources linked.
+  area within ±5 %, price within ±10 % → same `group_id`; trustworthy positions >500 m apart or
+  different localities (Palanga/Šventoji/…) never merge. Map shows one marker per group (the
+  representative is chosen among members inside the polygon), with all sources linked. A new
+  listing is silenced only on a STRONG link to an older member; a WEAK link is announced as
+  "possibly the same as <site>".
 
 ## Adding a source (must follow `docs/adding-a-source.md`)
 1. Save 2–3 fixture pages (search results + detail) to `tests/sources/fixtures/<site>/`.

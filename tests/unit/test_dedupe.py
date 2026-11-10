@@ -9,6 +9,8 @@ from app.core.dedupe import (
     group_listings,
     haversine_m,
     is_duplicate,
+    link_strength,
+    locality,
     normalize_address,
     street_and_number,
 )
@@ -174,9 +176,109 @@ def test_different_house_numbers_veto_close_positions() -> None:
     assert not is_duplicate(*pair(address="Vaivorykštės g. 14, Palanga", lat=LAT + 10 * METRE))
 
 
-def test_same_address_but_far_positions_still_merge() -> None:
-    # Same street + number outranks a sloppy coordinate; price and size already agree.
-    assert is_duplicate(*pair(lat=LAT + 500 * METRE))
+def test_same_address_within_500m_merges_despite_sloppy_coordinate() -> None:
+    assert is_duplicate(*pair(lat=LAT + 400 * METRE))
+
+
+def test_same_street_and_number_in_two_towns_does_not_merge() -> None:
+    # Vaivorykštės 12 exists in Palanga and Šventoji: trustworthy positions km apart veto.
+    assert not is_duplicate(*pair(lat=LAT + 501 * METRE))
+    assert not is_duplicate(*pair(lat=LAT + 8000 * METRE))
+
+
+def test_far_but_untrusted_position_does_not_veto_same_address() -> None:
+    assert is_duplicate(*pair(lat=LAT + 8000 * METRE, geo_precision="approx"))
+
+
+def test_different_localities_do_not_merge_without_coordinates() -> None:
+    a = listing(1, "a", lat=None, lon=None, geo_precision=None, address="Vytauto g. 5, Palanga")
+    b = listing(2, "b", lat=None, lon=None, geo_precision=None, address="Vytauto g. 5, Šventoji")
+    assert not is_duplicate(a, b)
+    same = listing(2, "b", lat=None, lon=None, geo_precision=None, address="Vytauto g. 5, Palanga")
+    assert is_duplicate(a, same)
+    # Locality missing on one side: nothing to compare, the address decides.
+    bare = listing(2, "b", lat=None, lon=None, geo_precision=None, address="Vytauto g. 5")
+    assert is_duplicate(a, bare)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Vytauto g. 5, Palanga", "palanga"),
+        ("Vytauto g. 5, Palangos m.", "palanga"),
+        ("Vytauto g. 5, Šventoji", "sventoji"),
+        ("Šventoji, Palangos miestas", "sventoji"),  # the settlement beats the municipality
+        ("Kunigiškės, Palanga", "kunigiskes"),
+        ("Monciškės", "monciskes"),
+        ("Nemirseta, Palanga", "nemirseta"),
+        ("Būtingė, Palangos sav.", "butinge"),
+        ("Vanagupė", "vanagupe"),
+        ("Šventosios g. 5, Palanga", "palanga"),  # a street named after a settlement
+        ("Vytauto g. 5", None),
+        (None, None),
+    ],
+)
+def test_locality(raw, expected) -> None:
+    assert locality(raw) == expected
+
+
+# ---- link strength ------------------------------------------------------------------------
+
+
+def test_close_trusted_positions_are_a_strong_link() -> None:
+    assert link_strength(*pair(address=None, lat=LAT + 10 * METRE)) == "strong"
+
+
+def test_same_address_with_matching_size_is_strong() -> None:
+    assert link_strength(*pair(lat=None, lon=None, geo_precision=None)) == "strong"
+
+
+def test_same_address_without_size_is_weak() -> None:
+    assert link_strength(listing(1, "a", area_m2=None), listing(2, "b")) == "weak"
+
+
+def test_street_only_fallback_is_weak() -> None:
+    assert link_strength(listing(1, "a", **STREET), listing(2, "b", **STREET)) == "weak"
+
+
+def test_no_link() -> None:
+    assert link_strength(*pair(price=500_000)) is None
+
+
+# ---- address parsing forms ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Vytauto g. nr. 5, Palanga", ("vytauto g", "5")),
+        ("Vytauto g. Nr 5, Palanga", ("vytauto g", "5")),
+        ("Vytauto g. 12 A, Palanga", ("vytauto g", "12a")),
+        ("Vytauto g. 12a, Palanga", ("vytauto g", "12a")),
+        ("Vytauto g. 12 k. 3, Palanga", ("vytauto g", "12k3")),
+        ("Vytauto g. 12 k3, Palanga", ("vytauto g", "12k3")),
+        ("Vytauto g. 12k3, Palanga", ("vytauto g", "12k3")),
+        ("Vytauto g. 12 k. 3-5, Palanga", ("vytauto g", "12k3")),  # flat dropped
+        ("Palangos m., Vytauto 5", ("vytauto", "5")),
+        ("Šventoji, Vytauto g. 5", ("vytauto g", "5")),
+    ],
+)
+def test_address_forms(raw, expected) -> None:
+    assert street_and_number(raw) == expected
+
+
+def test_forms_normalize_to_the_same_street_and_number() -> None:
+    forms = [
+        "Vytauto g. 12 k. 3",
+        "Vytauto g. nr. 12k3",
+        "Vytauto gatvė 12 K3",
+        "Vytauto g. 12 k 3",
+    ]
+    assert len({street_and_number(f) for f in forms}) == 1
+
+
+def test_locality_only_part_with_number_is_still_not_a_street() -> None:
+    assert street_and_number("Šventoji, Palanga 5") is None
 
 
 def test_missing_size_requires_same_address_and_tight_price() -> None:
@@ -228,6 +330,28 @@ def test_prices_near_the_ten_percent_edge_are_compared() -> None:
     # Prices just under/over a bucket edge but within 10 % must still be compared.
     rows = [listing(1, "a", price=99_999), listing(2, "b", price=109_998)]
     assert group_listings(rows) == {1: 1, 2: 1}
+
+
+ADDRESSES = ["Vytauto g. 5, Palanga", "Vytauto g. 6", "Kitoji g., Palanga", None]
+
+
+def test_grouping_is_independent_of_input_order() -> None:
+    rng = random.Random(7)  # noqa: S311 - synthetic data
+    rows = [
+        listing(
+            i, f"s{i % 4}", price=rng.choice([100_000, 104_000, 108_000, 150_000]),
+            area_m2=rng.choice([50.0, 51.0, 52.0, 80.0]),
+            address=rng.choice(ADDRESSES),
+            lat=LAT + rng.randint(0, 3) * 20 * METRE,
+        )
+        for i in range(1, 60)
+    ]  # fmt: skip
+    expected = group_listings(rows)
+    assert expected  # the data does produce groups
+    for seed in range(5):
+        shuffled = rows[:]
+        random.Random(seed).shuffle(shuffled)  # noqa: S311
+        assert group_listings(shuffled) == expected
 
 
 def test_performance_5000_listings() -> None:

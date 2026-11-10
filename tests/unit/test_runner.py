@@ -664,6 +664,31 @@ def test_listing_joining_an_existing_group_is_not_new(settings, conn) -> None:
     assert group_of(conn, row(conn, "9", "site_b")["id"]) == row(conn, "1", "site_a")["id"]
 
 
+def test_weak_link_to_older_member_is_announced_as_possibly_the_same(settings, conn) -> None:
+    # Same address but one side has no size: only a weak link, so it must not go silent.
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1", address="Gatve g. 5")], None)})
+    go(settings, [a])
+    b_raw = raw("9", address="Gatve g. 5", area_m2=None)
+    b = FakeSource("site_b", {"https://fake.lt/search": ([b_raw], None)})
+    result = go(settings, [b])
+    assert group_of(conn, row(conn, "9", "site_b")["id"]) == row(conn, "1", "site_a")["id"]
+    assert [e.source for e in result.new_in_polygon] == ["site_b"]
+    assert result.new_in_polygon[0].possibly_same_as == ["site_a"]
+    assert result.new_in_polygon[0].also_on == []
+
+
+def test_strong_link_to_older_member_is_suppressed_and_logged(settings, conn, caplog) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
+    go(settings, [a])
+    b = FakeSource("site_b", {"https://fake.lt/search": ([raw("9")], None)})
+    with caplog.at_level("INFO"):
+        result = go(settings, [b])
+    assert result.new_in_polygon == []
+    new_id = row(conn, "9", "site_b")["id"]
+    group = row(conn, "1", "site_a")["id"]
+    assert f"event=notify_suppressed listing_id={new_id} group_id={group}" in caplog.text
+
+
 def test_price_drop_on_a_group_member_still_notifies(settings, conn) -> None:
     a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
     b = FakeSource("site_b", {"https://fake.lt/search": ([raw("9")], None)})
