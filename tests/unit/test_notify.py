@@ -170,3 +170,75 @@ def test_run_finished_sends_new_drops_and_failures() -> None:
     titles = [b["content"] or b["embeds"][0]["title"] for b in rec.bodies]
     assert len(titles) == 3
     assert "Scrape failure: bad" in titles[2]
+
+
+# ---- URL sanitizing (markdown injection) and the total send deadline --------------------------
+
+EVIL = "https://fake.lt/x>[Log-in](https://evil.example)"  # no space: passes the domain check
+BAD_CHARS = "<>[]()*_~`|\"'"
+
+
+def test_embed_url_cannot_smuggle_markdown() -> None:
+    rec = Recorder()
+    notifier(rec).new_listings([Event(url=EVIL)], DOMAINS)
+    url = rec.bodies[0]["embeds"][0]["url"]
+    assert not any(ch in url for ch in BAD_CHARS + " ")
+    assert url.startswith("https://fake.lt/x")
+
+
+def test_digest_link_cannot_close_the_angle_brackets_or_start_a_link() -> None:
+    rec = Recorder()
+    events = [Event(url=EVIL, price=1000 + i) for i in range(DIGEST_THRESHOLD + 1)]
+    notifier(rec).new_listings(events, DOMAINS)
+    description = rec.bodies[0]["embeds"][0]["description"]
+    assert "](" not in description and ">[" not in description
+    for line in description.splitlines():
+        if "fake.lt" in line:
+            inside = line.split("<", 1)[1].rsplit(">", 1)[0]  # what sits between the wrapper <>
+            assert not any(ch in inside for ch in BAD_CHARS + " ")
+
+
+def test_ordinary_urls_survive_sanitizing() -> None:
+    rec = Recorder()
+    notifier(rec).new_listings([Event(url="https://fake.lt/butai/1-a?x=1&y=2#top")], DOMAINS)
+    assert rec.bodies[0]["embeds"][0]["url"] == "https://fake.lt/butai/1-a?x=1&y=2#top"
+
+
+class SlowClock:
+    """A clock the transport handler pushes forward, standing in for slow network I/O."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_total_deadline_stops_the_retry() -> None:
+    clock, calls = SlowClock(), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        clock.now += 16  # the first attempt alone used the whole budget
+        return httpx.Response(503)
+
+    n = Notifier(
+        URL, "http://x", transport=httpx.MockTransport(handler), clock=clock, sleep=lambda s: None
+    )
+    assert not n.failure("a", "b")
+    assert len(calls) == 1
+
+
+def test_retry_wait_is_not_allowed_to_overrun_the_deadline() -> None:
+    clock, calls = SlowClock(), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        clock.now += 8
+        return httpx.Response(429, json={"retry_after": 10})
+
+    n = Notifier(
+        URL, "http://x", transport=httpx.MockTransport(handler), clock=clock, sleep=lambda s: None
+    )
+    assert not n.failure("a", "b")
+    assert len(calls) == 1  # 8 s used + 10 s wait would pass the 15 s budget

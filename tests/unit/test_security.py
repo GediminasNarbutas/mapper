@@ -173,7 +173,8 @@ def test_allowed_hosts_setting_parsing() -> None:
     )
     assert lan.allowed_hosts == ("127.0.0.1", "localhost", "192.168.1.10", "nas.lan")
     custom = load_settings({**base, "ALLOWED_HOSTS": "Mapper.lan, [::1]", "LAN_BIND_IP": "0.0.0.0"})  # noqa: S104
-    assert custom.allowed_hosts == ("mapper.lan", "::1", "127.0.0.1")
+    # loopback names are always allowed: the container healthcheck sends Host: 127.0.0.1
+    assert custom.allowed_hosts == ("mapper.lan", "::1", "127.0.0.1", "localhost")
     assert load_settings({**base, "APP_PORT": "8081"}).public_base_url == "http://127.0.0.1:8081"
 
 
@@ -212,3 +213,43 @@ def test_throttle_memory_is_bounded() -> None:
     for i in range(AUTH_MAX_TRACKED_IPS + 50):
         throttle.record_failure(f"10.0.{i // 256}.{i % 256}")
     assert len(throttle._failures) <= AUTH_MAX_TRACKED_IPS
+
+
+def test_healthcheck_host_passes_when_allowed_hosts_is_set() -> None:
+    from app.security import host_allowed
+    from app.settings import load_settings
+
+    base = {"APP_USER": "u", "APP_PASSWORD": "x" * 12, "ALLOWED_HOSTS": "mapper.lan"}
+    settings = load_settings(base)
+    assert host_allowed("127.0.0.1:8080", settings)
+    assert host_allowed("localhost", settings)
+    assert host_allowed("mapper.lan:8080", settings)
+    assert not host_allowed("evil.example", settings)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["evil.example@127.0.0.1", "127.0.0.1@evil.example", "user:pw@localhost", "local host",
+     "localhost/", "localhost:80:80", "localhost:http", "[::1", "127.0.0.1\\x"],
+)  # fmt: skip
+def test_host_header_with_odd_syntax_is_rejected(client: TestClient, host: str) -> None:
+    assert client.get("/health", headers={"Host": host}).status_code == 400
+
+
+def test_ipv6_literal_host_is_still_accepted() -> None:
+    from app.security import host_allowed
+    from app.settings import load_settings
+
+    settings = load_settings({"APP_USER": "u", "APP_PASSWORD": "x" * 12, "ALLOWED_HOSTS": "::1"})
+    assert host_allowed("[::1]:8080", settings)
+    assert host_allowed("[::1]", settings)
+
+
+def test_http_client_loggers_cannot_log_the_webhook_url(settings) -> None:
+    import logging
+
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.INFO)  # as a dev might have configured it
+    create_app(settings)
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING

@@ -16,6 +16,7 @@ import base64
 import binascii
 import ipaddress
 import logging
+import re
 import secrets
 import time
 from collections import deque
@@ -98,10 +99,16 @@ class AuthThrottle:
             self._locked_until.pop(oldest, None)
 
 
+# A Host header is a hostname or IPv4 (letters, digits, dot, hyphen) or a bracketed IPv6 literal,
+# then an optional :port. Anything else (user@host, spaces, slashes...) is not a Host header and
+# urlsplit would parse it differently from other software, so it is refused outright.
+_HOST_SYNTAX = re.compile(r"^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$")
+
+
 def host_allowed(host_header: str | None, settings: Settings) -> bool:
     """Host header (port ignored, case-insensitive) must be on the allow-list. An attacker's
     page on evil.example that rebinds its DNS to our LAN IP still sends Host: evil.example."""
-    if not host_header:
+    if not host_header or not _HOST_SYNTAX.match(host_header):
         return False
     try:
         name = urlsplit("//" + host_header).hostname  # handles "[::1]:8080" and "host:8080"

@@ -54,6 +54,7 @@ def discord() -> Iterator[FakeDiscord]:
 def server(tmp_path: Path, discord: FakeDiscord) -> Iterator[str]:
     # Overrides the shared `server` fixture, so the shared `page` fixture uses this one.
     env = {
+        "MAPPER_TESTING": "1",  # the fake-block hook is ignored without this second flag
         "MAPPER_TEST_FAKE_BLOCK": "1",
         "DISCORD_WEBHOOK_URL": discord.url,
         "IN_CONTAINER": "0",  # local mode: "a window opened on the host" instead of noVNC

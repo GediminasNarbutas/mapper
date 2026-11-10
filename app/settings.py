@@ -33,12 +33,16 @@ def load_dotenv(path: Path, environ: dict[str, str] | None = None) -> None:
 
 
 def allowed_hosts_from(explicit: str, lan_bind_ip: str, public_base_url: str) -> tuple[str, ...]:
-    """ALLOWED_HOSTS if given, else loopback names; LAN_BIND_IP and the host of PUBLIC_BASE_URL
-    are always added, so the one URL the user will actually type works without extra config."""
+    """ALLOWED_HOSTS plus always: loopback names (the container healthcheck sends
+    `Host: 127.0.0.1`), LAN_BIND_IP and the host of PUBLIC_BASE_URL, so the one URL the user
+    will actually type works without extra config."""
     names = [n.strip().lower().strip("[]") for n in explicit.split(",") if n.strip()]
-    if not names:
-        names = ["127.0.0.1", "localhost"]
-    extra = [lan_bind_ip.strip().lower(), (urlsplit(public_base_url).hostname or "").lower()]
+    extra = [
+        "127.0.0.1",
+        "localhost",
+        lan_bind_ip.strip().lower(),
+        (urlsplit(public_base_url).hostname or "").lower(),
+    ]
     for name in extra:
         if name and name != "0.0.0.0" and name not in names:  # noqa: S104 - comparison only
             names.append(name)
@@ -60,7 +64,7 @@ class Settings:
     # instead of hammering it: detail pages are only fetched for listings without exact coords.
     scrape_max_pages: int = 20
     scrape_max_details: int = 100
-    captcha_timeout_min: int = 15
+    captcha_timeout_min: int = 30
     # M5: manual CAPTCHA solving (headed browser + on-demand virtual display).
     captcha_solve_enabled: bool = True
     # Base URL used in notifications, e.g. http://192.168.1.10:8080. Empty = built from APP_PORT.
@@ -73,8 +77,10 @@ class Settings:
     in_container: bool = False
     # Where x11vnc listens (container localhost only); the app proxies WebSocket -> this port.
     vnc_port: int = 5900
-    # Tests only, env MAPPER_TEST_FAKE_BLOCK: "1" simulates a blocked source without any browser,
-    # "headed" also opens a real headed browser. Never settable through the HTTP API.
+    # Tests only, env MAPPER_TEST_FAKE_BLOCK, honoured only together with MAPPER_TESTING=1 (so a
+    # stray variable in a real deployment cannot swap the scraper for a fake): "1" simulates a
+    # blocked source without any browser, "headed" also opens a real headed browser.
+    # Never settable through the HTTP API.
     test_fake_block: str = ""
 
     @property
@@ -133,7 +139,7 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         raise SettingsError("APP_PASSWORD is still a placeholder; set a real password in .env")
 
     try:
-        captcha_timeout = int(environ.get("CAPTCHA_TIMEOUT_MIN", "15"))
+        captcha_timeout = int(environ.get("CAPTCHA_TIMEOUT_MIN", "30"))
     except ValueError as exc:
         raise SettingsError("CAPTCHA_TIMEOUT_MIN must be an integer") from exc
 
@@ -178,5 +184,9 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         public_base_url=public_base_url,
         allowed_hosts=allowed_hosts,
         in_container=environ.get("IN_CONTAINER") == "1",
-        test_fake_block=environ.get("MAPPER_TEST_FAKE_BLOCK", "").strip().lower(),
+        test_fake_block=(
+            environ.get("MAPPER_TEST_FAKE_BLOCK", "").strip().lower()
+            if environ.get("MAPPER_TESTING") == "1"
+            else ""
+        ),
     )

@@ -1,6 +1,6 @@
 """A fake source that gets blocked once, for exercising the CAPTCHA flow end to end.
 
-Only switched on by the environment variable MAPPER_TEST_FAKE_BLOCK (see Settings), never by
+Only switched on by MAPPER_TEST_FAKE_BLOCK together with MAPPER_TESTING=1 (see Settings), never by
 anything the HTTP API can send. With it set, a run contains only this source:
   "1"      block -> pending solve -> (Done) -> second fetch succeeds. No browser is opened.
   "headed" the same, but a real headed browser shows a stand-in challenge page, so the display

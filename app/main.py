@@ -1,6 +1,7 @@
 """FastAPI app factory."""
 
 import json
+import logging
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -36,6 +37,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Loading settings here (not at import time) means a missing/short password fails startup
     # with a clear error, and tests can pass their own Settings.
     settings = settings or load_settings()
+    # httpx logs every request URL at INFO, and the Discord webhook URL is a secret: whatever the
+    # root logger is set to, these two stay quiet.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

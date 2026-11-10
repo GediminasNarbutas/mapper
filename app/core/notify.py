@@ -31,6 +31,8 @@ EMBEDS_PER_MESSAGE = 10
 DIGEST_THRESHOLD = 5
 DIGEST_TOP = 10
 MAX_RETRY_WAIT_S = 10.0
+REQUEST_TIMEOUT_S = 10.0  # per network operation
+SEND_DEADLINE_S = 15.0  # wall clock for one whole send, retry included
 
 COLOR_NEW = 0x2ECC71
 COLOR_DROP = 0xE67E22
@@ -38,6 +40,9 @@ COLOR_ALERT = 0xE74C3C
 
 # Characters that would turn scraped text into markdown (links, bold, code, quotes...).
 _MARKDOWN = re.compile(r"[\[\]()<>*_~`|\\]")
+# In a URL these (and whitespace) could close our `<...>` wrapper or open a markdown link, so
+# they are percent-encoded. Encoding keeps the link working: servers decode %XX the same way.
+_URL_UNSAFE = re.compile(r"[<>\[\]()*_~`|\"'\s]")
 
 
 def clean(text: str | None, limit: int) -> str:
@@ -46,6 +51,11 @@ def clean(text: str | None, limit: int) -> str:
     text = " ".join(text.split())
     text = text.replace("@", "@​")  # zero-width space: "@everyone" no longer parses
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def safe_url(url: str) -> str:
+    """A (domain-checked) scraped URL with every markdown-significant character percent-encoded."""
+    return _URL_UNSAFE.sub(lambda m: f"%{ord(m.group()):02X}", url)
 
 
 def format_price(price: int | None) -> str:
@@ -60,11 +70,13 @@ class Notifier:
         *,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._url = webhook_url.strip()
         self.base_url = base_url.rstrip("/")
         self._transport = transport
         self._sleep = sleep
+        self._clock = clock
 
     # ---- delivery --------------------------------------------------------------------------
 
@@ -79,12 +91,17 @@ class Notifier:
             "embeds": (embeds or [])[:EMBEDS_PER_MESSAGE],
             "allowed_mentions": {"parse": []},  # never ping anyone, whatever the text says
         }
+        deadline = self._clock() + SEND_DEADLINE_S
         try:
-            with httpx.Client(transport=self._transport, timeout=10) as client:
-                response = client.post(self._url, json=payload)
+            with httpx.Client(transport=self._transport) as client:
+                response = client.post(self._url, json=payload, timeout=self._budget(deadline))
                 if response.status_code == 429 or response.status_code >= 500:
-                    self._sleep(self._retry_wait(response))
-                    response = client.post(self._url, json=payload)
+                    wait = self._retry_wait(response)
+                    if wait >= deadline - self._clock():  # no time left for wait + a second try
+                        logger.warning("event=notify_failed reason=deadline")
+                        return False
+                    self._sleep(wait)
+                    response = client.post(self._url, json=payload, timeout=self._budget(deadline))
             if response.status_code >= 300:
                 logger.warning("event=notify_failed status=%d", response.status_code)
                 return False
@@ -93,6 +110,10 @@ class Notifier:
             return False
         logger.info("event=notify_sent message=%s", summary[:120])
         return True
+
+    def _budget(self, deadline: float) -> float:
+        """Per-operation timeout, shrunk so a single send can never outlast the deadline."""
+        return max(0.1, min(REQUEST_TIMEOUT_S, deadline - self._clock()))
 
     @staticmethod
     def _retry_wait(response: httpx.Response) -> float:
@@ -122,7 +143,7 @@ class Notifier:
         # The URL comes from a scraped page: link it only if it is https on the source's domain.
         domain = domains.get(event.source)
         if domain and is_https_on_domain(event.url, domain):
-            embed["url"] = event.url
+            embed["url"] = safe_url(event.url)
         return embed
 
     def _digest(
@@ -132,7 +153,8 @@ class Notifier:
         lines = []
         for e in cheapest:
             link = domains.get(e.source) and is_https_on_domain(e.url, domains[e.source])
-            suffix = f" <{e.url}>" if link else ""  # <> stops Discord from unfurling a preview
+            # <> stops Discord from unfurling a preview; safe_url keeps the URL from closing them
+            suffix = f" <{safe_url(e.url)}>" if link else ""
             lines.append(
                 f"{format_price(e.price)} · {clean(e.type, 20)} · {clean(e.title, 80)}{suffix}"
             )
