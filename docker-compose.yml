@@ -24,6 +24,10 @@ services:
       - "${LAN_BIND_IP:-127.0.0.1}:${APP_PORT:-8080}:8080"
     volumes:
       - ${DATA_PATH:-./data}:/app/data
+      # Optional secrets files (APP_PASSWORD_FILE=/run/secrets/app_password, ...), read-only.
+      # Keeps the secrets out of the container environment; see docs/DEPLOYMENT.md. If the
+      # folder does not exist Docker creates an empty one, which is harmless.
+      - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
     shm_size: 1gb
     # Read-only root filesystem: only /app/data (volume) and these in-memory dirs are writable.
     # Chromium and Xvfb/x11vnc keep their scratch files in /tmp; Chromium's profile and cache

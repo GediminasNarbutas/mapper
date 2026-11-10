@@ -1,8 +1,11 @@
 # Base tag must match the locked playwright version in uv.lock (1.64.1): the Python client
 # only drives the browser build that ships in the same-version image.
-FROM mcr.microsoft.com/playwright/python:v1.64.1-noble
+# Pinned by digest (multi-arch index) so a rebuilt tag upstream cannot change what we run; to
+# update: bump the tag, then `docker buildx imagetools inspect <image>:<tag>` and paste the digest.
+FROM mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031
 
-COPY --from=ghcr.io/astral-sh/uv:0.5.9 /uv /usr/local/bin/uv
+# uv 0.5.9, pinned by digest like the base image.
+COPY --from=ghcr.io/astral-sh/uv:0.5.9@sha256:ba36ea627a75e2a879b7f36efe01db5a24038f8d577bd7214a6c99d5d4f4b20c /uv /usr/local/bin/uv
 
 # Xvfb (virtual screen) + x11vnc (VNC server for it): started on demand by the app only while a
 # human solves a CAPTCHA (app/scraping/display.py). No window manager, no noVNC server package:

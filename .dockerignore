@@ -7,6 +7,7 @@
 .vscode
 .venv
 data
+secrets
 tests
 docs
 **/__pycache__
