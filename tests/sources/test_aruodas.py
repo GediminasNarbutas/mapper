@@ -28,9 +28,20 @@ def by_id(listings: list[RawListing], source_id: str) -> RawListing:
     return next(item for item in listings if item.source_id == source_id)
 
 
+NUMBERED_LINK = re.compile(r'<a class="page-bt" href="[^"]*">\s*\d+</a>')
+
+
+def only_arrow_link(html: str) -> str:
+    """Page 2 without its numbered pagination links, leaving just the "»" arrow."""
+    stripped = NUMBERED_LINK.sub("", html)
+    assert stripped != html
+    return stripped
+
+
 def with_next_href(href: str) -> str:
-    html = NEXT_LINK.sub(lambda m: m.group(1) + href + m.group(2), load("list_butai_p2.html"))
-    assert html != load("list_butai_p2.html")
+    html = NEXT_LINK.sub(
+        lambda m: m.group(1) + href + m.group(2), only_arrow_link(load("list_butai_p2.html"))
+    )
     return html
 
 
@@ -130,9 +141,43 @@ def test_parser_reads_structure_not_labels() -> None:
 
 def test_last_page_has_no_next() -> None:
     html = NEXT_LINK.sub('<a class="page-bt-disabled">»</a>', load("list_butai_p2.html"))
-    assert html != load("list_butai_p2.html")
+    html = re.sub(r'<a class="page-bt" href="[^"]*puslapis/([3-9]|\d\d)/">\s*\d+</a>', "", html)
+    assert html != load("list_butai_p2.html") and "puslapis/3/" not in html
     _, next_url, _ = SOURCE.parse_list(html, f"{BASE}/butai/palangoje/puslapis/2/")
     assert next_url is None
+
+
+def test_next_page_is_found_without_the_arrow_text() -> None:
+    page = f"{BASE}/butai/palangoje/puslapis/2/"
+    expected = f"{BASE}/butai/palangoje/puslapis/3/"
+    # Arrow relabelled: the numbered link to page 3 still leads there.
+    relabelled = NEXT_LINK.sub(
+        lambda m: m.group(1) + "/x/" + '">Kitas</a>', load("list_butai_p2.html")
+    )
+    assert SOURCE.parse_list(relabelled, page)[1] == expected
+    # Numbered links gone and arrow relabelled, but a rel="next" link exists.
+    bare = NEXT_LINK.sub(
+        '<a rel="next" href="/butai/palangoje/puslapis/3/">Kitas</a>',
+        only_arrow_link(load("list_butai_p2.html")),
+    )
+    assert SOURCE.parse_list(bare, page)[1] == expected
+    # Neither arrow nor any link to page 3: pagination stops.
+    nothing = NEXT_LINK.sub("", only_arrow_link(load("list_butai_p2.html")))
+    assert SOURCE.parse_list(nothing, page)[1] is None
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "https://www.aruodas.lt/butai/palangoje/puslapis/9/",  # not the next page
+        "//evil.example/butai/palangoje/puslapis/3/",  # other host: path alone would match
+    ],
+)
+def test_next_link_must_be_this_site_and_exactly_next(href: str) -> None:
+    html = NEXT_LINK.sub(
+        lambda m: m.group(1) + href + m.group(2), only_arrow_link(load("list_butai_p2.html"))
+    )
+    assert SOURCE.parse_list(html, f"{BASE}/butai/palangoje/puslapis/2/")[1] is None
 
 
 @pytest.mark.parametrize(
@@ -208,3 +253,18 @@ def test_detail_without_a_trusted_position_keeps_the_listing() -> None:
     far = '<a id="thumbdirections" href="https://maps.google.lt?daddr=(54.7, 25.3)">x</a>'
     assert SOURCE.parse_detail(far, base) == base
     assert SOURCE.parse_detail("<html></html>", base) == base
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        "https://evilaruodas.lt/skelbimai/butai-palanga-1-123456/",
+        "https://aruodas.lt.evil.example/skelbimai/butai-palanga-1-123456/",
+        "http://www.aruodas.lt/skelbimai/butai-palanga-1-123456/",
+        "https://user@www.aruodas.lt/skelbimai/butai-palanga-1-123456/",
+    ],
+)
+def test_ad_links_on_foreign_or_non_https_hosts_are_rejected(href: str) -> None:
+    from app.scraping.sources.aruodas import _ad_of
+
+    assert _ad_of(href) is None

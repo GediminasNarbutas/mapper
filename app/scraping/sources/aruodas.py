@@ -95,10 +95,11 @@ def _ad_of(href: str) -> tuple[str, str] | None:
     """(source_id, canonical https://www.aruodas.lt url without query) of an ad link, or None."""
     parts = urlsplit(urljoin(BASE + "/", href))
     match = _AD_PATH.match(parts.path)
-    if match is None or not (parts.hostname or "").endswith(DOMAIN):
+    # Exact host or subdomain of aruodas.lt (a bare endswith would accept "evilaruodas.lt");
+    # the href may be absolute, so judge the resolved URL, not just its path.
+    if match is None or not is_https_on_domain(f"https://{parts.netloc}{parts.path}", DOMAIN):
         return None
-    url = f"{BASE}{parts.path}"
-    return match.group(1), url if is_https_on_domain(url, DOMAIN) else ""
+    return match.group(1), f"{BASE}{parts.path}"
 
 
 def _address(card: Tag) -> str | None:
@@ -204,14 +205,18 @@ def _project_flat(tr: Tag, kind: ListingType, parent: RawListing) -> RawListing 
 
 
 def _next_url(soup: BeautifulSoup, kind: ListingType, current: int) -> str | None:
-    """The "»" pagination link, accepted only if it is exactly the next `/puslapis/N/` page of the
-    same category (robots.txt: no query strings)."""
-    for link in soup.select(".pagination a[href]"):
-        if link.get_text(strip=True) != "»":
-            continue
-        match = _LIST_PATH.match(urlsplit(urljoin(BASE, str(link["href"]))).path)
+    """The link to page `current + 1` of the same category (robots.txt: no query strings).
+
+    Found by where a pagination link points, not by its text: the "»" arrow, a numbered
+    "page-bt" link or a rel="next" link all qualify if, and only if, they lead to exactly the
+    next `/puslapis/N/` page. Anything else (other category, skipped page, no link on the last
+    page) gives None, which ends pagination: the fail-safe direction."""
+    for link in soup.select(".pagination a[href], a[rel~=next][href]"):
+        target = urljoin(BASE, str(link["href"]))
+        match = _LIST_PATH.match(urlsplit(target).path)
         if (
-            match
+            is_https_on_domain(target, DOMAIN)
+            and match
             and _KIND_OF_SLUG[match.group(1)] == kind
             and int(match.group(2) or 1) == current + 1
         ):
