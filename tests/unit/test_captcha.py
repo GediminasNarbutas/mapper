@@ -4,7 +4,9 @@ import asyncio
 import base64
 import dataclasses
 import threading
+import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -167,12 +169,26 @@ def issue_token(client: TestClient, auth, site: str = SITE) -> str:
     return resp.json()["token"]
 
 
+@contextmanager
 def connect(client: TestClient, token: str | None = None, headers: dict | None = None):
-    return client.websocket_connect(
+    session = client.websocket_connect(
         f"/captcha/ws/{SITE}",
         headers=dict(ORIGIN) if headers is None else dict(headers),  # copy: Starlette mutates it
         subprotocols=[f"mapper.{token}"] if token else None,
     )
+    with session as ws:
+        try:
+            yield ws
+        finally:
+            # Flaky-test fix: on exit the Starlette test session cancels the server handler right
+            # after sending its own disconnect. A handler still winding down (closing the VNC
+            # socket, gathering its pump tasks) then surfaced as CancelledError in the test. So
+            # disconnect first and wait until the handler has released its viewer slot, which is
+            # the first thing its cleanup does and leaves nothing else to await.
+            ws.close()
+            deadline = time.monotonic() + 5
+            while captcha_api._viewers.get(SITE, 0) and time.monotonic() < deadline:
+                time.sleep(0.01)
 
 
 def assert_rejected(ctx) -> None:
@@ -324,8 +340,6 @@ def test_viewer_slot_is_reserved_before_the_vnc_connection_is_awaited(
 ) -> None:
     """Two simultaneous upgrades must not both pass the viewer check while the first one is
     still awaiting its VNC connection."""
-    import time
-
     real = asyncio.open_connection
 
     async def slow_open(*args, **kwargs):
