@@ -70,7 +70,7 @@ body {
 }
 
 #side {
-  width: 400px;
+  width: 460px;
   overflow-y: auto;
   border-left: 1px solid #d1d5db;
   background: #fafafa;
@@ -199,8 +199,8 @@ body {
   white-space: nowrap;
 }
 
-#list-table th[aria-sort="ascending"]::after { content: " B2"; font-size: 9px; }
-#list-table th[aria-sort="descending"]::after { content: " BC"; font-size: 9px; }
+#list-table th[aria-sort="ascending"]::after { content: " \25B2"; font-size: 9px; }
+#list-table th[aria-sort="descending"]::after { content: " \25BC"; font-size: 9px; }
 
 #list-table th,
 #list-table td {
@@ -278,7 +278,7 @@ body {
 
 /* Price dropped: small red badge with an arrow, top right. */
 .pin-drop::after {
-  content: "93";
+  content: "\2193";
   position: absolute;
   top: -5px;
   right: -5px;
