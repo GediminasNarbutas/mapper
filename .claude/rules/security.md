@@ -19,6 +19,8 @@
 ## Secrets
 - All secrets live in `.env` (gitignored). `.env.example` is committed, with placeholder values only.
 - Secrets: `APP_PASSWORD`, `DISCORD_WEBHOOK_URL`. Never log them, and never echo them in errors or the UI.
+  On servers prefer `APP_PASSWORD_FILE` / `DISCORD_WEBHOOK_URL_FILE` (0400 files mounted read-only at
+  `/run/secrets`): `/proc/<pid>/environ` keeps the start environment, which the browser's uid can read.
 - Browser profiles (`data/browser/`) contain cookies, so treat them as secrets (gitignored, not baked into the image).
 
 ## Input handling

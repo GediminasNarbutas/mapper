@@ -41,7 +41,9 @@ plain names, short modules, comments explain *why* (not what), no clever framewo
 ```
 app/
   main.py                 FastAPI app factory, router wiring, startup/shutdown
-  settings.py             config from env (.env) — single source of configuration
+  settings.py             config from env (.env, or NAME_FILE for secrets) — single source of configuration
+  logging_setup.py        stdlib logging: stdout + rotating data/logs/mapper.log
+  security.py             LAN/Host/auth/CSRF middleware
   api/                    HTTP routes: area.py, listings.py, runs.py, captcha.py, health.py
   core/                   domain logic: geo.py (point-in-polygon), dedupe.py, notify.py
   db/                     connection.py, migrations/NNN_*.sql, repo.py (queries)
@@ -61,8 +63,10 @@ tests/
   sources/fixtures/<site>/*.html  saved pages for parser tests
   sources/test_<site>.py
   live/                   live smoke tests, marked @pytest.mark.live (not run by default)
-docker/                   Dockerfile, entrypoint.sh, supervisord/xvfb configs
-docs/                     PLAN.md, DEPLOYMENT.md, TESTING.md, adding-a-source.md
+docker/                   Dockerfile (base images pinned by digest)
+scripts/check_fixtures.py fixture redaction checker (also run by pytest)
+docs/                     PLAN.md, DEPLOYMENT.md, TESTING.md, adding-a-source.md, img/
+README.md                 overview, architecture sketch, sources table
 .claude/                  settings.json, rules/
 ```
 
@@ -100,13 +104,15 @@ docs/                     PLAN.md, DEPLOYMENT.md, TESTING.md, adding-a-source.md
 uv sync                              install deps (dev included)
 uv run playwright install chromium   local browser for dev
 uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8080
-uv run pytest
+uv run pytest                        unit + fixtures (~620 tests)
+uv run pytest -m e2e                 browser tests
+uv run python scripts/check_fixtures.py
 uv run ruff check . && uv run ruff format --check .
-docker compose up -d --build
+docker compose up -d --build         (APP_PORT=8081 if 8080 is taken)
 ```
 
 ## Don'ts
 - Don't modify files outside this repository.
-- Don't commit `.env`, `data/`, browser profiles, cookies, or thumbnails.
+- Don't commit `.env`, `secrets/`, `data/`, browser profiles, cookies, or thumbnails.
 - Don't expose any port beyond the single app port, and never on 0.0.0.0 in production compose.
 - Don't use paid CAPTCHA solvers or stealth/fingerprint-spoofing plugins (see `.claude/rules/scraping.md`).

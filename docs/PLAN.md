@@ -1,5 +1,13 @@
 # Mapper — Execution Plan (v1)
 
+> **Release candidate (M10, 2026-11-10).** All milestones M0-M10 are implemented on `feat/v1`; unit
+> (621), e2e (19) and fixture checks are green, `pip-audit` is clean, the container checks and a
+> clean end-to-end run in Docker passed. Not tagged `m10` yet (pending the final review gate).
+> **Open user actions:** (1) deploy on Unraid by hand following `docs/DEPLOYMENT.md` (webhook,
+> `PUBLIC_BASE_URL`, secrets files); (2) real CAPTCHA solve for aruodas.lt / skelbiu.lt and the
+> first live scrape of those parsers (M8 item, `docs/TESTING.md` section 6); (3) refine the search
+> polygon in the UI; (4) review, tag `m10` and merge `feat/v1` to master.
+
 Guidelines and conventions: `CLAUDE.md` + `.claude/rules/*.md`. This file covers **what** and **in which order**.
 Resume: follow "Resume procedure" in `.claude/rules/workflow.md`. Gate = commit + tag `mN` + push.
 
@@ -129,7 +137,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - [x] skelbiu.lt: fixtures + parser + tests. robots: only `category_id` and `cities=121` query params used (`keywords`, `orderBy`, `detailsSearch`, `mod=ajax`, `/ajax/` never); next URL rebuilt from the fixed pattern; no coordinates exist, so no detail fetch
 - [x] Block markers: PerimeterX (`access to this page has been denied`, `px-captcha-wrapper`); `g-recaptcha`/`h-captcha` now count only on small pages (aruodas detail pages embed a reCAPTCHA form)
 - [x] Live smoke tests (one headless load each, persistent profile): both got HTTP 403, so the runner records `blocked` and the manual-solve flow applies; the tests skip with that reason
-- [ ] Verify the manual-solve flow end to end on a real aruodas/skelbiu challenge in the running app (headed noVNC solve, then a scrape that stores listings)
+- [ ] Verify the manual-solve flow end to end on a real aruodas/skelbiu challenge in the running app (headed noVNC solve, then a scrape that stores listings). Needs the owner after deploying: procedure in `docs/TESTING.md` section 6
 - **Acceptance:** fixtures green; live listings stored, or a solved CAPTCHA followed by stored listings (open: needs the real manual solve)
 - **Review:** `ecc:code-reviewer`
 
@@ -141,14 +149,16 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - **Review:** `ecc:python-reviewer`
 
 ## M10 — Hardening, docs, release candidate
-- [ ] Full `ecc:security-reviewer` pass + `uvx pip-audit`; fix all HIGH
-- [ ] Docker: verify non-root, only the data volume writable, image size sane, healthcheck passes
-- [ ] From M1 security review: explicit LAN network list instead of `ip.is_private`; `data/browser` dir mode 0700 + process umask 077; pin base images by digest
-- [ ] From M5 security review: Chromium runs `--no-sandbox` with the app's uid in the container, so a renderer exploit could read the app's /proc environ. Evaluate enabling the Chromium sandbox (userns/seccomp profile) or running the browser under a separate uid; at minimum move secrets out of the app process env (read from a 0400 file at startup)
-- [ ] `docs/DEPLOYMENT.md`: Windows dev (uv + Docker Desktop), plus **manual Unraid deployment, step by step for the user to run**: install Compose Manager, clone/copy the repo to the server, create `.env` with the LAN IP, map `/mnt/user/appdata/mapper` → `/app/data`, `docker compose up -d --build`, verify `/health`, update procedure (`git pull` + rebuild), backup/restore of `data/`, troubleshooting (ports, permissions PUID/PGID 99/100, shm)
-- [ ] `docs/TESTING.md`: unit/fixture tests, live smoke tests, manual UI checklist, CAPTCHA flow test
-- [ ] `README.md`: overview, screenshots, quickstart, architecture sketch
-- [ ] Full end-to-end: clean `data/`, `docker compose up`, run scrape, verify map, polygon edit, notification
+- [ ] Full `ecc:security-reviewer` pass (to run by the orchestrator over the M10 diff); `uvx pip-audit`: done, no known vulnerabilities (2026-11-10, 40 locked requirements incl. dev)
+- [x] Docker verified (2026-11-10): uid 99:100, read-only rootfs (writes to /app, /etc fail), only `/app/data` and tmpfs `/tmp` writable, cap_drop ALL + no-new-privileges, healthcheck `healthy`, image 3.86 GB on disk (1.12 GB compressed; Playwright base is ~3.6 GB), `docker history --no-trunc` and image env contain no secrets, no tests/docs/.git/.env in the image
+- [x] From M1 security review: explicit LAN network list; `data/browser` 0700 re-applied at every start + process umask 077 (Unraid share implications in DEPLOYMENT.md); base images pinned by digest
+- [x] From M5 security review: verified that `os.environ.pop` does NOT change `/proc/<pid>/environ` (it still shows the start environment), so `APP_PASSWORD_FILE` / `DISCORD_WEBHOOK_URL_FILE` were added (0 hits in `/proc/1/environ` with the file variant, login works) and the plain variables are popped from `os.environ` as well. Chromium sandbox evaluated, not enabled: default seccomp blocks `unshare -U`; works only with `seccomp=unconfined`/custom profile (see DEPLOYMENT.md security notes)
+- [x] Logging: stdlib logging configured at startup (`LOG_LEVEL`, stdout + rotating `data/logs/mapper.log`, httpx/httpcore at WARNING); test that no secret reaches the logs
+- [x] Small fixes: aruodas ad-link host check and pagination by link target; flaky test fixed (`test_ws_token_is_single_use`, see commit 7d1b578); uvicorn double app lookup fixed (found during the Docker run)
+- [x] `docs/DEPLOYMENT.md`: Windows dev (uv + Docker Desktop), manual Unraid deployment step by step, secrets-file variant, update, backup/restore, troubleshooting, security notes
+- [x] `docs/TESTING.md`: unit/fixture tests, e2e, live smoke tests, manual UI checklist, CAPTCHA flow test, Discord test
+- [x] `README.md`: overview, screenshot (`docs/img/map.jpg`), quickstart, architecture sketch, sources table
+- [x] Full end-to-end in Docker (temp data dir, port 8081): login/health, polygon, scrape `domoplius,kampas,capital` (60/55/61 found, 130 in polygon, 20 listings merged into cross-site groups), notification attempt logged (`notify_skipped`), polygon PUT shrinks the list 130 -> 34, revert restores it; simulated headed CAPTCHA block resolved with Done
 - **Acceptance:** all tests green; e2e checklist passes in the container; docs reviewed
 - **Review:** `ecc:code-reviewer` + `ecc:security-reviewer`; final tag `m10` → user merges `feat/v1` to master
 
