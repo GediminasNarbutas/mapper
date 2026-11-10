@@ -2,8 +2,10 @@
 
 Order of checks (cheapest/most restrictive first):
 1. client IP must be loopback / private / link-local            -> 403
-2. HTTP Basic auth, except GET /health                          -> 401
-3. same-origin check on state-changing methods (CSRF defense)   -> 403
+2. Host header must be in ALLOWED_HOSTS (DNS rebinding)         -> 400
+3. per-IP lockout after repeated failed logins                  -> 429
+4. HTTP Basic auth, except GET /health                          -> 401
+5. same-origin check on state-changing methods (CSRF defense)   -> 403
 Security headers are added to every response, including the errors above.
 
 This is done in a middleware rather than a FastAPI dependency so that it also covers
@@ -15,6 +17,9 @@ import binascii
 import ipaddress
 import logging
 import secrets
+import time
+from collections import deque
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
@@ -37,7 +42,72 @@ MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # A 200-vertex polygon is under 10 KB; nothing this app accepts is anywhere near 64 KB.
 MAX_BODY_BYTES = 64 * 1024
 
+# Failed-login lockout: this many wrong passwords from one IP within the window locks that IP
+# out (429, even for the right password) for LOCKOUT_S. Behind Docker NAT every LAN client may
+# share one source IP; for a single-household tool that trade-off is fine.
+AUTH_MAX_FAILURES = 5
+AUTH_WINDOW_S = 300.0
+AUTH_LOCKOUT_S = 300.0
+AUTH_MAX_TRACKED_IPS = 1024  # bound on memory if someone sprays from many addresses
+
 logger = logging.getLogger(__name__)
+
+
+class AuthThrottle:
+    """In-memory per-IP failed-login counter. Clock is injectable for tests."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._failures: dict[str, deque[float]] = {}
+        self._locked_until: dict[str, float] = {}
+
+    def retry_after(self, ip: str) -> int:
+        """Seconds the IP is still locked out (0 = free to try)."""
+        until = self._locked_until.get(ip)
+        if until is None:
+            return 0
+        remaining = until - self._clock()
+        if remaining <= 0:
+            del self._locked_until[ip]
+            self._failures.pop(ip, None)
+            return 0
+        return int(remaining) + 1
+
+    def record_failure(self, ip: str) -> None:
+        now = self._clock()
+        if ip not in self._failures and len(self._failures) >= AUTH_MAX_TRACKED_IPS:
+            self._evict(now)
+        attempts = self._failures.setdefault(ip, deque())
+        attempts.append(now)
+        while attempts and now - attempts[0] > AUTH_WINDOW_S:
+            attempts.popleft()
+        if len(attempts) >= AUTH_MAX_FAILURES:
+            self._locked_until[ip] = now + AUTH_LOCKOUT_S
+
+    def record_success(self, ip: str) -> None:
+        self._failures.pop(ip, None)
+
+    def _evict(self, now: float) -> None:
+        """Make room: drop IPs whose failures all aged out, else the oldest tracked IP."""
+        for ip in [i for i, a in self._failures.items() if now - a[-1] > AUTH_WINDOW_S]:
+            self._failures.pop(ip, None)
+            self._locked_until.pop(ip, None)
+        if len(self._failures) >= AUTH_MAX_TRACKED_IPS:
+            oldest = next(iter(self._failures))  # dicts keep insertion order
+            self._failures.pop(oldest, None)
+            self._locked_until.pop(oldest, None)
+
+
+def host_allowed(host_header: str | None, settings: Settings) -> bool:
+    """Host header (port ignored, case-insensitive) must be on the allow-list. An attacker's
+    page on evil.example that rebinds its DNS to our LAN IP still sends Host: evil.example."""
+    if not host_header:
+        return False
+    try:
+        name = urlsplit("//" + host_header).hostname  # handles "[::1]:8080" and "host:8080"
+    except ValueError:
+        return False
+    return name is not None and name.lower() in settings.allowed_hosts
 
 
 def is_lan_address(host: str | None) -> bool:
@@ -99,15 +169,31 @@ def body_size_error(request: Request) -> JSONResponse | None:
 
 
 def install_security(app: FastAPI, settings: Settings) -> None:
+    # Shared with the WebSocket handler, which cannot go through the HTTP middleware.
+    app.state.auth_throttle = throttle = AuthThrottle()
+
     @app.middleware("http")
     async def security_middleware(request: Request, call_next) -> Response:
         client_host = request.client.host if request.client else None
         response: Response
+        needs_auth = not (request.method == "GET" and request.url.path == "/health")
+        authorization = request.headers.get("authorization")
+        ip = client_host or ""
         if not is_lan_address(client_host):
             response = JSONResponse({"detail": "Forbidden"}, status_code=403)
-        elif not (request.method == "GET" and request.url.path == "/health") and not (
-            credentials_ok(request.headers.get("authorization"), settings)
-        ):
+        elif not host_allowed(request.headers.get("host"), settings):
+            response = JSONResponse({"detail": "Host not allowed"}, status_code=400)
+        elif needs_auth and (wait := throttle.retry_after(ip)):
+            response = JSONResponse(
+                {"detail": "Too many failed logins"},
+                status_code=429,
+                headers={"Retry-After": str(wait)},
+            )
+        elif needs_auth and not credentials_ok(authorization, settings):
+            # A request with no Authorization header is just the browser's first try before it
+            # shows the login prompt; only an actual wrong password counts as a failure.
+            if authorization:
+                throttle.record_failure(ip)
             response = JSONResponse(
                 {"detail": "Unauthorized"},
                 status_code=401,
@@ -118,6 +204,8 @@ def install_security(app: FastAPI, settings: Settings) -> None:
         elif request.method in MUTATING_METHODS and (size_error := body_size_error(request)):
             response = size_error
         else:
+            if needs_auth:
+                throttle.record_success(ip)
             try:
                 response = await call_next(request)
             except Exception:

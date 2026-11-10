@@ -7,6 +7,7 @@ variables always win (docker compose passes them in via env_file).
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MIN_PASSWORD_LENGTH = 12
 
@@ -31,6 +32,19 @@ def load_dotenv(path: Path, environ: dict[str, str] | None = None) -> None:
         env.setdefault(key.strip(), value)
 
 
+def allowed_hosts_from(explicit: str, lan_bind_ip: str, public_base_url: str) -> tuple[str, ...]:
+    """ALLOWED_HOSTS if given, else loopback names; LAN_BIND_IP and the host of PUBLIC_BASE_URL
+    are always added, so the one URL the user will actually type works without extra config."""
+    names = [n.strip().lower().strip("[]") for n in explicit.split(",") if n.strip()]
+    if not names:
+        names = ["127.0.0.1", "localhost"]
+    extra = [lan_bind_ip.strip().lower(), (urlsplit(public_base_url).hostname or "").lower()]
+    for name in extra:
+        if name and name != "0.0.0.0" and name not in names:  # noqa: S104 - comparison only
+            names.append(name)
+    return tuple(names)
+
+
 @dataclass(frozen=True)
 class Settings:
     app_user: str
@@ -47,6 +61,21 @@ class Settings:
     scrape_max_pages: int = 20
     scrape_max_details: int = 100
     captcha_timeout_min: int = 15
+    # M5: manual CAPTCHA solving (headed browser + on-demand virtual display).
+    captcha_solve_enabled: bool = True
+    # Base URL used in notifications, e.g. http://192.168.1.10:8080. Empty = built from APP_PORT.
+    public_base_url: str = "http://127.0.0.1:8080"
+    # Host header allow-list against DNS rebinding. Compared by host name only (port ignored),
+    # case-insensitive. IPv6 literals are written without brackets.
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost")
+    # True inside the container (Dockerfile sets IN_CONTAINER=1): a CAPTCHA is then shown through
+    # Xvfb + x11vnc + noVNC. Outside, a headed browser window just opens on the desktop.
+    in_container: bool = False
+    # Where x11vnc listens (container localhost only); the app proxies WebSocket -> this port.
+    vnc_port: int = 5900
+    # Tests only, env MAPPER_TEST_FAKE_BLOCK: "1" simulates a blocked source without any browser,
+    # "headed" also opens a real headed browser. Never settable through the HTTP API.
+    test_fake_block: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -114,6 +143,23 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         except ValueError as exc:
             raise SettingsError(f"{name} must be an integer") from exc
 
+    def bool_setting(name: str, default: bool) -> bool:
+        raw = environ.get(name, "").strip().lower()
+        return default if not raw else raw not in ("0", "false", "no", "off")
+
+    app_port = environ.get("APP_PORT", "8080").strip() or "8080"
+    public_base_url = environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if not public_base_url:
+        public_base_url = f"http://127.0.0.1:{app_port}"
+    if (
+        urlsplit(public_base_url).scheme not in ("http", "https")
+        or not urlsplit(public_base_url).hostname
+    ):
+        raise SettingsError("PUBLIC_BASE_URL must be an http(s) URL, e.g. http://192.168.1.10:8080")
+    allowed_hosts = allowed_hosts_from(
+        environ.get("ALLOWED_HOSTS", ""), environ.get("LAN_BIND_IP", ""), public_base_url
+    )
+
     source_names = tuple(n.strip() for n in environ.get("SOURCES", "").split(",") if n.strip())
     return Settings(
         app_user=user,
@@ -128,4 +174,9 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         scrape_max_pages=int_setting("SCRAPE_MAX_PAGES", 20),
         scrape_max_details=int_setting("SCRAPE_MAX_DETAILS", 100),
         captcha_timeout_min=captcha_timeout,
+        captcha_solve_enabled=bool_setting("CAPTCHA_SOLVE_ENABLED", True),
+        public_base_url=public_base_url,
+        allowed_hosts=allowed_hosts,
+        in_container=environ.get("IN_CONTAINER") == "1",
+        test_fake_block=environ.get("MAPPER_TEST_FAKE_BLOCK", "").strip().lower(),
     )

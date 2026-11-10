@@ -145,3 +145,70 @@ def test_chunked_body_without_length_is_411(client: TestClient, auth: tuple[str,
         "/api/area/revert/1", content=chunks(), auth=auth, headers={"Origin": "http://testserver"}
     )
     assert r.status_code == 411
+
+
+# ---- Host allow-list and failed-login lockout (M5) -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "host", ["evil.example", "evil.example:8080", "", "127.0.0.1.evil.example"]
+)
+def test_unknown_host_header_is_400(client: TestClient, auth: tuple[str, str], host: str) -> None:
+    assert client.get("/health", headers={"Host": host}).status_code == 400
+    assert client.get("/", auth=auth, headers={"Host": host}).status_code == 400
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.1:8081", "LOCALHOST:8080", "testserver"])
+def test_listed_host_names_pass_with_or_without_port(client: TestClient, host: str) -> None:
+    assert client.get("/health", headers={"Host": host}).status_code == 200
+
+
+def test_allowed_hosts_setting_parsing() -> None:
+    from app.settings import load_settings
+
+    base = {"APP_USER": "u", "APP_PASSWORD": "x" * 12}
+    assert load_settings(base).allowed_hosts == ("127.0.0.1", "localhost")
+    lan = load_settings(
+        {**base, "LAN_BIND_IP": "192.168.1.10", "PUBLIC_BASE_URL": "http://nas.lan:8080"}
+    )
+    assert lan.allowed_hosts == ("127.0.0.1", "localhost", "192.168.1.10", "nas.lan")
+    custom = load_settings({**base, "ALLOWED_HOSTS": "Mapper.lan, [::1]", "LAN_BIND_IP": "0.0.0.0"})  # noqa: S104
+    assert custom.allowed_hosts == ("mapper.lan", "::1", "127.0.0.1")
+    assert load_settings({**base, "APP_PORT": "8081"}).public_base_url == "http://127.0.0.1:8081"
+
+
+def test_five_wrong_passwords_lock_the_ip_out_then_it_recovers(client: TestClient, auth) -> None:
+    now = [1000.0]
+    client.app.state.auth_throttle._clock = lambda: now[0]
+    for _ in range(5):
+        assert client.get("/", auth=("tester", "wrong-password-1")).status_code == 401
+    locked = client.get("/", auth=auth)  # even the right password is refused during the lockout
+    assert locked.status_code == 429
+    assert int(locked.headers["retry-after"]) > 0
+    assert client.get("/health").status_code == 200  # /health stays reachable for the healthcheck
+    now[0] += 301
+    assert client.get("/", auth=auth).status_code == 200
+
+
+def test_requests_without_credentials_do_not_count_as_failures(client: TestClient, auth) -> None:
+    for _ in range(10):  # a browser's first attempt before the login prompt
+        assert client.get("/").status_code == 401
+    assert client.get("/", auth=auth).status_code == 200
+
+
+def test_success_resets_the_failure_count(client: TestClient, auth) -> None:
+    for _ in range(4):
+        client.get("/", auth=("tester", "wrong-password-1"))
+    assert client.get("/", auth=auth).status_code == 200
+    for _ in range(4):
+        client.get("/", auth=("tester", "wrong-password-1"))
+    assert client.get("/", auth=auth).status_code == 200
+
+
+def test_throttle_memory_is_bounded() -> None:
+    from app.security import AUTH_MAX_TRACKED_IPS, AuthThrottle
+
+    throttle = AuthThrottle(clock=lambda: 0.0)
+    for i in range(AUTH_MAX_TRACKED_IPS + 50):
+        throttle.record_failure(f"10.0.{i // 256}.{i % 256}")
+    assert len(throttle._failures) <= AUTH_MAX_TRACKED_IPS
