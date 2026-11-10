@@ -107,6 +107,29 @@ geocoding, upsert, price history, removal detection, thumbnails). The reference 
 - Fixture redaction: trim pages that embed broker/agent data to the parts the parser needs, and
   run `scripts/check_fixtures.py` (see recipe step 3 for what it covers).
 
+## Gotchas found in batch B (classifieds)
+
+- Classifieds sites are national, so scope by the site's own region path or filter. Read robots.txt
+  for QUERY STRINGS too: kampas.lt forbids every `?...` except `?page=N`, so only its region path
+  pages (`/butai-palangoje`) are usable; rinka.lt allows everything.
+- A site's own pagination links may drop the region filter (rinka.lt: `rel="next"` points at
+  `?query=*&page=N`, which would walk the whole country). Use the link only as a "more pages" signal
+  and build the next URL from the current one. Always check what the next link really contains.
+- Count and parse only the results container (`#adsBlock`, `.k-classifieds-list-main`), not every
+  card on the page: "newest ads" strips and "other ads" cards live outside it and ignore the filter.
+  The last page of kampas.lt showed 5 cards but only 2 in the list.
+- A "next" button may stay on the last page, `disabled` and pointing at the page itself.
+- Attribute labels can collide: kampas.lt shows floors as "2 a." and the plot as "10 a" (ares);
+  match the exact label formats.
+- Minified Nuxt state (`window.__NUXT__=(function(a,b,...){...}(args))`) stores values as parameter
+  names resolved by the call arguments. Resolve them (split the arguments at top-level commas), and
+  watch for swapped keys: related ads on kampas.lt spell `{lat:..,lon:..}` with lat and lon swapped.
+- Detail pages and descriptions of classifieds carry private sellers' names and phones (JSON-LD
+  `telephone`, description text). Trim detail fixtures to the parts the parser reads, replace card
+  descriptions with `redacted`, and run `scripts/check_fixtures.py`.
+- A Cloudflare challenge on the first real page load (skelbiu.lt: 403, `Cf-Mitigated: challenge`)
+  is a blocker, not something to work around: record it in the PLAN and rely on the manual-solve flow.
+
 ## Skeleton
 
 ```python

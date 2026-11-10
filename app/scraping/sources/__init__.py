@@ -4,7 +4,15 @@
 import logging
 
 from app.scraping.base import Source
-from app.scraping.sources import capital, domoplius, kurortont, ntpulsas, pajuriobustai
+from app.scraping.sources import (
+    capital,
+    domoplius,
+    kampas,
+    kurortont,
+    ntpulsas,
+    pajuriobustai,
+    rinka,
+)
 from app.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -14,7 +22,9 @@ ALL_SOURCES: dict[str, Source] = {
     pajuriobustai.SOURCE.name: pajuriobustai.SOURCE,
     kurortont.SOURCE.name: kurortont.SOURCE,
     capital.SOURCE.name: capital.SOURCE,
+    kampas.SOURCE.name: kampas.SOURCE,
     ntpulsas.SOURCE.name: ntpulsas.SOURCE,
+    rinka.SOURCE.name: rinka.SOURCE,
 }
 
 

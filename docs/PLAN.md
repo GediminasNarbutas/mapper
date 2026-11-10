@@ -119,9 +119,9 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - **Review:** `ecc:python-reviewer`
 
 ## M7 — Sources batch B: classifieds
-- [ ] skelbiu.lt
-- [ ] rinka.lt
-- [ ] kampas.lt
+- [ ] skelbiu.lt: **blocked** (Cloudflare challenge, see Blockers); not implemented, no fixtures
+- [x] rinka.lt (category path + site's own `cities[]=89` filter, `per_page=24`; robots: no restrictions; own next-page URL because the site's pagination links drop the city filter; detail page gives area/rooms/plot/street, no coordinates exist)
+- [x] kampas.lt (`/butai-palangoje`, `/namai-palangoje`, `/sodo-namai-palangoje`, `/sklypai-palangoje`, `?page=N`; robots forbid every other query string; detail page coordinates from the minified Nuxt state; thumbnails on i.kampas.lt)
 - **Acceptance / Review:** as M6
 
 ## M8 — aruodas.lt (Cloudflare)
@@ -152,7 +152,8 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 ---
 
 ## Blockers
-- _None open._ (Resolved 2026-11-10: Docker Desktop installed; `.env` created.)
+- **skelbiu.lt (M7), Cloudflare challenge.** robots.txt allows category pages (only `/ajax/`, `/select/`, and `?keywords=`, `?orderBy=`, `?detailsSearch=` style queries are disallowed), but a first real browser load of `https://www.skelbiu.lt/skelbimai/nekilnojamas-turtas/butai/` (BrowserFetcher, 2026-11-10) returned HTTP 403 with `Cf-Mitigated: challenge`; a plain curl got the same 403 while the home page returned 200. Nothing was worked around and no fixtures exist, so no parser was written. In production the app's manual-solve flow (`/captcha/skelbiu`) applies; once a challenge has been solved through the persistent context, capture fixtures from the real pages and implement the parser (cards are not yet inspected). Re-try later; Cloudflare rules may change.
+- _No other blockers open._ (Resolved 2026-11-10: Docker Desktop installed; `.env` created.)
 - Pending user input: `DISCORD_WEBHOOK_URL`, `PUBLIC_BASE_URL`, `ALLOWED_HOSTS` in `.env` before deploying M5 (notifications are only logged until the webhook is set).
 
 ## Out of scope for v1 (candidates for v2)
