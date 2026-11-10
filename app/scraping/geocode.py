@@ -1,0 +1,146 @@
+"""Location resolution: embedded coordinates -> Nominatim (cached) -> settlement centroid.
+
+geo_precision values: 'exact' (the site gave coordinates), 'geocoded' (Nominatim found the
+address), 'approx' (only the settlement is known; marker sits at its centre).
+"""
+
+import logging
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import httpx
+
+from app.scraping.base import RawListing
+
+logger = logging.getLogger(__name__)
+
+NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+USER_AGENT = "mapper-local/1.0"  # honest, and deliberately without personal contact data
+MIN_INTERVAL_S = 1.0  # Nominatim usage policy: max 1 request per second
+
+# Approximate settlement centres (lat, lon), used only when nothing better is known.
+# Matched on a lowercase-ASCII word stem so Lithuanian declension ("Palangoje", "Šventojoje",
+# "Kunigiškėse") still hits. Villages come before "palang" because village listings also say
+# "Palanga" (the municipality), and the village is the more precise answer.
+SETTLEMENT_CENTROIDS: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("sventoj", (56.0262, 21.0889)),  # Šventoji
+    ("kunigisk", (55.9690, 21.0850)),  # Kunigiškės
+    ("moncisk", (55.9640, 21.0620)),  # Monciškės
+    ("nemirset", (55.9970, 21.0690)),  # Nemirseta
+    ("buting", (56.0640, 21.0630)),  # Būtingė
+    ("palang", (55.9175, 21.0686)),  # Palanga
+)
+# Rough box around Palanga municipality. A Nominatim hit outside it is a namesake street
+# elsewhere in Lithuania, not our listing.
+LAT_RANGE = (55.80, 56.12)
+LON_RANGE = (20.95, 21.25)
+_ASCII = str.maketrans("ąčęėįšųūžĄČĘĖĮŠŲŪŽ", "aceeisuuzACEEISUUZ")
+
+
+def settlement_centroid(*texts: str | None) -> tuple[float, float] | None:
+    """Centre of the first known settlement mentioned in the texts."""
+    haystack = " ".join(t for t in texts if t).translate(_ASCII).lower()
+    for stem, point in SETTLEMENT_CENTROIDS:
+        if stem in haystack:
+            return point
+    return None
+
+
+class Geocoder:
+    """Resolves RawListings to coordinates. Holds the HTTP client and the rate-limit clock."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        client: httpx.Client | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.conn = conn
+        self.client = client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
+        self._clock = clock
+        self._sleep = sleep
+        self._last_request: float | None = None
+        self._lock = threading.Lock()
+        self._rate_limited = False  # set by an HTTP 429: no more Nominatim calls this run
+
+    def resolve(self, listing: RawListing) -> tuple[float, float, str] | None:
+        """(lat, lon, precision) or None when nothing is known."""
+        if listing.lat is not None and listing.lon is not None:
+            return listing.lat, listing.lon, "exact"
+        if listing.address:
+            hit = self._nominatim(listing.address)
+            if hit is not None:
+                return hit[0], hit[1], "geocoded"
+        centroid = settlement_centroid(listing.address, listing.title)
+        if centroid is not None:
+            return centroid[0], centroid[1], "approx"
+        return None
+
+    def _nominatim(self, query: str) -> tuple[float, float] | None:
+        key = query.strip().lower()
+        row = self.conn.execute(
+            "SELECT lat, lon FROM geocode_cache WHERE query = ?", (key,)
+        ).fetchone()
+        if row is not None:  # a cached miss has NULL lat/lon and must not be retried
+            return None if row["lat"] is None else (row["lat"], row["lon"])
+        if self._rate_limited:
+            return None
+        try:
+            point = self._request(query)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                self._rate_limited = True
+                logger.warning("nominatim rate limited, using centroids for the rest of the run")
+            else:
+                logger.warning(
+                    "nominatim failed query=%r status=%s", query, exc.response.status_code
+                )
+            return None
+        except httpx.HTTPError as exc:
+            # Transient failure: do not cache, so the next run tries again.
+            logger.warning("nominatim failed query=%r error=%s", query, type(exc).__name__)
+            return None
+        except (ValueError, KeyError, TypeError) as exc:
+            # Bad JSON or unexpected shape: not a real "no result", so do not cache it either.
+            logger.warning("nominatim bad response query=%r error=%s", query, type(exc).__name__)
+            return None
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO geocode_cache (query, lat, lon, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (
+                    key,
+                    point[0] if point else None,
+                    point[1] if point else None,
+                    datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                ),
+            )
+        return point
+
+    def _request(self, query: str) -> tuple[float, float] | None:
+        with self._lock:
+            if self._last_request is not None:
+                wait = MIN_INTERVAL_S - (self._clock() - self._last_request)
+                if wait > 0:
+                    self._sleep(wait)
+            self._last_request = self._clock()
+        response = self.client.get(
+            NOMINATIM_URL,
+            params={"q": query, "format": "jsonv2", "countrycodes": "lt", "limit": 1},
+        )
+        response.raise_for_status()
+        results = response.json()
+        if not results:
+            return None
+        lat, lon = float(results[0]["lat"]), float(results[0]["lon"])
+        if not (LAT_RANGE[0] <= lat <= LAT_RANGE[1] and LON_RANGE[0] <= lon <= LON_RANGE[1]):
+            logger.info("nominatim hit outside Palanga ignored query=%r", query)
+            return None
+        return lat, lon
+
+    def close(self) -> None:
+        self.client.close()

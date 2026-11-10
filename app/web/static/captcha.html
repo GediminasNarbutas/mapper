@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Solve CAPTCHA - Mapper</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+  <div id="solve-page">
+    <h1>Solve CAPTCHA: <span id="solve-site"></span></h1>
+    <div id="solve-bar">
+      <span id="solve-countdown"></span>
+      <button id="btn-done" type="button" disabled>Done</button>
+      <button id="btn-cancel-solve" type="button" disabled>Cancel</button>
+      <span id="solve-message" role="status"></span>
+    </div>
+    <p id="solve-help" hidden></p>
+    <div id="solve-screen" hidden></div>
+  </div>
+  <script type="module" src="/static/js/captcha.js"></script>
+</body>
+</html>

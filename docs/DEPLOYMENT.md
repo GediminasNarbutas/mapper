@@ -1,0 +1,349 @@
+# Deployment
+
+Two setups are covered: a Windows dev machine, and a manual Unraid install that you run yourself.
+Everything is configured through one `.env` file next to `docker-compose.yml`; every variable is
+documented in `.env.example`.
+
+Mapper is a **LAN-only** tool. Never port-forward it, never publish it on `0.0.0.0`, never put it
+behind a tunnel. See [Security notes](#security-notes).
+
+---
+
+## 1. Windows development machine
+
+### Prerequisites
+
+| Tool | Notes |
+|---|---|
+| Docker Desktop (WSL2 backend) | Only needed for running the container. Check: `docker compose version` |
+| [uv](https://docs.astral.sh/uv/) | Manages Python and the virtualenv. Check: `uv --version` |
+| Python 3.12 | Installed by uv on demand: `uv python install 3.12` |
+| git | |
+
+### Set up
+
+```powershell
+git clone <repo-url> mapper
+cd mapper
+copy .env.example .env          # then edit .env, see below
+uv sync                         # creates .venv with the locked dependencies (dev included)
+uv run playwright install chromium   # browser for local scraping and the e2e tests
+```
+
+Minimum `.env` for local use:
+
+```
+APP_USER=you
+APP_PASSWORD=<at least 12 characters, not a placeholder>
+LAN_BIND_IP=127.0.0.1
+APP_PORT=8080
+```
+
+`DISCORD_WEBHOOK_URL` may stay empty: notifications are then only written to the log.
+
+### Run locally (no Docker)
+
+```powershell
+uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8080
+```
+
+Open <http://127.0.0.1:8080>, log in with `APP_USER` / `APP_PASSWORD`. Data goes to `./data`
+(`DATA_DIR`). A CAPTCHA opens a normal Chromium window on your desktop instead of the noVNC view.
+
+### Run in Docker
+
+```powershell
+docker compose up -d --build
+docker compose ps              # STATUS should become "healthy" within ~30 s
+docker compose logs -f app
+docker compose down
+```
+
+If port 8080 is taken by another project, set `APP_PORT=8081` in `.env` (or per command:
+`$env:APP_PORT=8081; docker compose up -d --build`). The app is then at <http://127.0.0.1:8081>.
+
+The container is hardened: non-root, read-only root filesystem, all capabilities dropped,
+`no-new-privileges`. Only `./data` (mounted at `/app/data`) and an in-memory `/tmp` are writable.
+
+---
+
+## 2. Unraid (manual, step by step)
+
+You do all of this yourself; nothing here needs anyone else to have access to the server.
+Placeholders: `<SERVER_IP>` is the server's LAN IP (e.g. `192.168.1.10`).
+
+### 2.1 Install Compose Manager
+
+Unraid web UI -> **Apps** -> search "Compose Manager" (plugin by dcflachs) -> **Install**.
+Afterwards a "Compose" section appears at the bottom of the **Docker** tab.
+
+### 2.2 Get the code onto the server
+
+Pick one. The code folder is separate from the data folder: the code can be deleted and re-cloned
+without losing anything.
+
+**Option A: git clone over HTTPS with a token** (best for updates)
+
+In the Unraid terminal (or SSH):
+
+```bash
+mkdir -p /mnt/user/appdata/mapper-src
+cd /mnt/user/appdata
+git clone https://<user>:<personal-access-token>@github.com/<owner>/mapper.git mapper-src
+cd mapper-src
+git checkout feat/v1        # or master once merged
+git remote set-url origin https://github.com/<owner>/mapper.git   # drop the token from .git/config
+```
+
+Use a read-only (fine-grained, "Contents: read") token. Later `git pull` will ask for the token
+again, or store it with `git config credential.helper store`, which saves it in plain text in
+`~/.git-credentials` (on Unraid `/root` lives in RAM and is wiped at reboot, so you will be asked
+again after reboots).
+
+**Option B: copy the folder over SMB** (no git on the server needed)
+
+1. On the Windows machine, make a copy of the repo **without** `.env`, `data/` and `.venv/`
+   (a `git archive` is the easiest way:
+   `git archive --format=zip -o mapper.zip HEAD`, then unzip it).
+2. In Explorer open `\\<SERVER_IP>\appdata`, create the folder `mapper-src`, and copy the files in.
+3. Updating later means copying the changed files again (or the whole folder) and rebuilding.
+
+### 2.3 Create the data folder
+
+```bash
+mkdir -p /mnt/user/appdata/mapper
+chown 99:100 /mnt/user/appdata/mapper     # nobody:users, matches PUID/PGID below
+chmod 700 /mnt/user/appdata/mapper
+```
+
+This folder holds the database, browser profiles (cookies!), thumbnails and logs. See
+[Data folder permissions](#data-folder-permissions-and-umask).
+
+### 2.4 Create `.env`
+
+```bash
+cd /mnt/user/appdata/mapper-src
+cp .env.example .env
+nano .env
+chmod 600 .env
+```
+
+Values to set:
+
+```
+APP_USER=you
+APP_PASSWORD=<long random password, 12+ characters>   # or use the secrets-file variant below
+LAN_BIND_IP=<SERVER_IP>
+APP_PORT=8080                        # pick another one if Unraid or another container uses 8080
+PUBLIC_BASE_URL=http://<SERVER_IP>:8080     # the URL you type in the browser; used in Discord links
+DISCORD_WEBHOOK_URL=<same webhook as Settings -> Notifications -> Discord in Unraid>
+# ALLOWED_HOSTS=mapper.lan           # only if you reach it by a DNS name; see Troubleshooting
+DATA_PATH=/mnt/user/appdata/mapper
+PUID=99
+PGID=100
+TZ=Europe/Vilnius
+```
+
+`LAN_BIND_IP` makes Docker publish the port on that single address only. `PUBLIC_BASE_URL` must
+use the same port as `APP_PORT`.
+
+#### Secrets-file variant (recommended)
+
+Why: variables passed via `env_file` end up in the app process's initial environment, which
+`/proc/<pid>/environ` exposes to any process of the same uid, and Chromium (which loads hostile
+web pages) runs as that same uid. Removing them from `os.environ` afterwards does **not** change
+`/proc/<pid>/environ` (verified in this project), so the app does that anyway but the real fix is
+to never put the secrets in the container environment:
+
+```bash
+mkdir -p /mnt/user/appdata/mapper-secrets
+cd /mnt/user/appdata/mapper-secrets
+printf '%s' '<the password>'    > app_password
+printf '%s' '<the webhook url>' > discord_webhook_url
+chown 99:100 . app_password discord_webhook_url   # the folder too, or uid 99 can't enter it
+chmod 400 app_password discord_webhook_url
+chmod 500 .
+```
+
+If the app then says `APP_PASSWORD_FILE ... cannot be read`, check the owner (`ls -ln`), not the
+mode: never "fix" it with `chmod 755`/`777`, which would make the secrets readable to everyone.
+
+Then in `.env`, **delete** the `APP_PASSWORD=` and `DISCORD_WEBHOOK_URL=` lines and add:
+
+```
+SECRETS_DIR=/mnt/user/appdata/mapper-secrets
+APP_PASSWORD_FILE=/run/secrets/app_password
+DISCORD_WEBHOOK_URL_FILE=/run/secrets/discord_webhook_url
+```
+
+`docker-compose.yml` mounts `SECRETS_DIR` read-only at `/run/secrets`. If both a plain variable
+and its `_FILE` variant are set, the file wins. Trailing newlines in the file are ignored. The
+files are readable only by uid 99, and the process is the only thing that reads them; they are
+not visible in `docker inspect`, `docker history` or `/proc/<pid>/environ`.
+
+Limit of this protection: a compromised Chromium renderer running as the same uid could still
+open a path it knows. It protects against environment scraping, not against a full container
+compromise; the LAN-only exposure and the read-only container remain the primary controls.
+
+### 2.5 Start it
+
+Either in the UI: **Docker** tab -> Compose -> **Add New Stack** -> name `mapper`, then open the
+stack's gear icon -> **Edit Stack** -> **Compose File** and enter
+`/mnt/user/appdata/mapper-src/docker-compose.yml` as the project directory
+(Compose Manager versions differ; if in doubt use SSH), then **Compose Up**.
+
+Or over SSH, which is the most predictable:
+
+```bash
+cd /mnt/user/appdata/mapper-src
+docker compose up -d --build
+docker compose ps
+```
+
+The first build downloads the Playwright base image (~1.5 GB) and takes several minutes.
+
+### 2.6 Verify
+
+```bash
+curl -s http://<SERVER_IP>:8080/health                                  # {"status":"ok"}
+curl -s -o /dev/null -w '%{http_code}\n' http://<SERVER_IP>:8080/       # 401 without a login
+docker compose ps                                                        # healthy
+```
+
+Then open `http://<SERVER_IP>:8080/` in a browser on the LAN, log in, and you should see the map
+with the default polygon along the coast.
+
+### 2.7 First scrape
+
+Click **Scrape now** in the UI (or wait for the daily 04:00 run). Watch progress in the status
+panel, or `docker compose logs -f app`. A full first run is slow by design: 3 s + jitter between
+page loads per site, up to `SCRAPE_MAX_PAGES` result pages per search and `SCRAPE_MAX_DETAILS`
+detail pages per site. Detail pages are fetched only for listings that still lack coordinates, so
+the map gets more precise over the first few days.
+
+For a quick trial first, in `.env` set `SOURCES=domoplius,kampas,capital`, `SCRAPE_MAX_PAGES=1`,
+`SCRAPE_MAX_DETAILS=2`, run `docker compose up -d`, scrape, and remove those lines afterwards.
+
+### 2.8 The CAPTCHA flow (aruodas.lt and skelbiu.lt will likely need it)
+
+aruodas.lt (PerimeterX) and skelbiu.lt (Cloudflare) usually challenge an automated headless
+browser. The app never tries to defeat this; a human solves it once and the browser profile keeps
+the result for a while.
+
+1. A run reaches a challenged site. The site is marked blocked in the status panel and a Discord
+   message arrives with the link `PUBLIC_BASE_URL/captcha/<site>`. Other sites keep going.
+2. Open that link (log in if asked). The page shows the live browser window through noVNC.
+3. Solve the challenge in the view (click, drag, whatever it asks for). Wait for the real listing
+   page to appear.
+4. Click **Done**. The run resumes that site in the same browser context. If nobody clicks within
+   `CAPTCHA_TIMEOUT_MIN` (30), the site is skipped for this run.
+
+Expect to repeat this whenever the cookie expires (for these two sites, probably every run or
+every few days). To pre-solve at a time of your choosing: **Scrape now** with
+`SOURCES=aruodas` (or skelbiu) in `.env`.
+
+### 2.9 Updating
+
+```bash
+cd /mnt/user/appdata/mapper-src
+git pull
+docker compose up -d --build
+docker image prune -f        # drop the superseded image layers
+```
+
+(SMB install: copy the new files over the old ones, then the last two commands.) Database
+migrations run automatically at startup. Check `docker compose ps` and `/health` afterwards.
+
+### 2.10 Backup and restore
+
+Everything stateful is in `DATA_PATH` (`/mnt/user/appdata/mapper`): `mapper.db` (+ WAL files),
+`browser/<site>/` (profiles), `thumbnails/`, `logs/`. Unraid's appdata backup plugin covers it if
+it is enabled for this folder.
+
+Manual backup (stop the container first so the SQLite WAL is checkpointed and consistent):
+
+```bash
+cd /mnt/user/appdata/mapper-src
+docker compose stop
+tar -czf /mnt/user/backups/mapper-$(date +%F).tar.gz -C /mnt/user/appdata mapper
+docker compose start
+```
+
+Restore:
+
+```bash
+docker compose down
+rm -rf /mnt/user/appdata/mapper
+tar -xzf /mnt/user/backups/mapper-YYYY-MM-DD.tar.gz -C /mnt/user/appdata
+chown -R 99:100 /mnt/user/appdata/mapper
+docker compose up -d
+```
+
+The browser profiles contain **cookies** (including solved-challenge cookies). Treat backups like
+passwords: keep them off shared folders. Thumbnails can be skipped from a backup; they are
+re-downloaded. You can also back up only the database and let the profiles be rebuilt (you would
+solve CAPTCHAs again).
+
+### 2.11 Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `port is already allocated` / `address already in use` | Another container uses that port on `LAN_BIND_IP`. Change `APP_PORT` (and `PUBLIC_BASE_URL`), `docker compose up -d`. |
+| Container restarts, log says `unable to open database file` or `Permission denied` | `DATA_PATH` is not writable by `PUID:PGID`. `chown -R 99:100 /mnt/user/appdata/mapper`. |
+| Chromium crashes ("Target closed", "out of memory") | `/dev/shm` too small; compose sets `shm_size: 1gb`. Check you did not remove it, and that the server has free RAM. |
+| `docker compose ps` shows `unhealthy` | `docker compose logs app` for the startup error. Usual causes: password shorter than 12 characters, `APP_PASSWORD_FILE` not readable by uid 99, bad `PUBLIC_BASE_URL`. |
+| Browser shows `400 Host not allowed` | You opened the app with a name/IP that is not on the allow-list. `LAN_BIND_IP`, `localhost` and the host of `PUBLIC_BASE_URL` are allowed automatically; add anything else (DNS name, second IP) to `ALLOWED_HOSTS` (no port) and restart. |
+| `429 Too many failed logins` | 5 wrong passwords in 5 minutes lock the source IP for 5 minutes. Behind Docker NAT every LAN client may share one source IP, so one person's typos lock out everybody; wait it out. |
+| `403 Forbidden` from a LAN machine | The app saw a non-LAN client IP (e.g. through a reverse proxy or VPN with a public range). Only 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fc00::/7 and fe80::/10 are accepted. |
+| No Discord message | `docker compose logs app | grep notify`. With an empty webhook the log says so (`event=notify_skipped`). A wrong URL is logged as a failed post, without the URL. |
+| Where are the logs? | `docker compose logs app` (stdout), and rotating files in `DATA_PATH/logs/` (5 x 1 MB). `LOG_LEVEL=DEBUG` in `.env` for more. |
+| Map tiles are grey | Your browser cannot reach `tile.openstreetmap.org`. Tiles are fetched by the browser, not the server. |
+
+---
+
+## Data folder permissions and umask
+
+The app runs with `umask 077`: everything it creates in `data/` (database, browser profiles,
+thumbnails, logs) is readable only by its own uid, and `data/browser/` is created `0700` because
+it contains cookies.
+
+On Unraid the container uid is 99 (`nobody`), group 100 (`users`). Shares exported over SMB
+normally present files as `nobody:users` with mode 0666/0777 to clients; because `appdata` is
+usually not exported (or not exported writable), this is fine, but be aware:
+
+- Files written by the app will **not** be group- or world-readable. SMB clients (and other
+  containers running as other uids) can therefore not read them. For backups run as root on the
+  server (the commands above do) this is no problem.
+- If you export `appdata` over SMB, set the share to **Private** or **Secure** with your user
+  only, or at least do not export the `mapper` folder.
+- Unraid's "New Permissions" tool (Tools -> New Permissions) resets appdata to `nobody:users`
+  with open modes (0666/0777). Do not run it on `appdata/mapper` (it would undo the 0700 on the
+  profiles). The app re-applies `0700` on `data/browser/` at the next start.
+
+## Security notes
+
+- **LAN only.** Do not forward the port on your router, do not enable UPnP for it, do not expose
+  it through Cloudflare/Tailscale funnel or any public tunnel. HTTP Basic auth over plain HTTP is
+  adequate on a trusted LAN and not on the internet.
+- **Change the password.** Use a long random password; the app refuses anything under 12
+  characters or starting with `change-me`. Generate one with `openssl rand -base64 24`.
+- **Use the secrets-file variant** (section 2.4) so the password and webhook are not in the
+  container's environment.
+- `.env` and the secrets folder: mode 600 / 400, never committed (`.env` is gitignored), never in
+  a share.
+- The container runs non-root with a read-only root filesystem, no capabilities and
+  `no-new-privileges`. Chromium runs with `--no-sandbox` inside it, so the container is the
+  isolation boundary: do not add `privileged`, host networking, the Docker socket or extra mounts.
+  Why no Chromium sandbox: it needs unprivileged user namespaces. Checked on Docker 29: with the
+  default seccomp profile `unshare -U` fails ("Operation not permitted") even though the kernel
+  allows it; with `seccomp=unconfined` it works. Enabling it would therefore need a custom seccomp
+  profile (Playwright publishes one) that allows `clone`/`unshare` with namespace flags, which is
+  a larger attack-surface trade (it also exposes the kernel's userns code to the container) than
+  the sandbox buys for a LAN-only, single-user tool. Decision: not enabled; the mitigations are
+  the secrets-file variant, `umask 077`, the browser's allow-listed environment (it gets no
+  secrets) and the read-only container.
+- Xvfb and x11vnc listen on the container's localhost only and are reachable solely through the
+  authenticated `/captcha/` page.
+- Browser profiles in `data/browser/` contain cookies. Keep that folder private.
+- Base images are pinned by digest in `docker/Dockerfile`. To update: change the tag, run
+  `docker buildx imagetools inspect <image>:<tag>`, paste the new `sha256:` digest.

@@ -1,0 +1,60 @@
+# Autonomous execution workflow
+
+## Source of truth
+- `docs/PLAN.md` holds milestones and tasks. Each task is a checkbox. Update the checkbox **in the same commit**
+  that completes the task.
+- Git history + tags `m0`…`m10` = completed gates.
+
+## Resume procedure (start of every session)
+1. `git status`, `git log --oneline -15`, `git tag -l "m*"`.
+2. Read `docs/PLAN.md` and find the first milestone without a tag, then its first unchecked task.
+3. If the working tree is dirty: inspect the diff, then finish or revert the half-done task. Never blindly `git checkout .`.
+4. Re-run `uv run pytest` to confirm the last gate is still green before continuing.
+5. Optional: `ecc:resume-session` if a session file exists in `~/.claude/session-data/`.
+
+## Model routing
+| Work | Model | How |
+|---|---|---|
+| Planning, milestone gate review, architecture decisions, debugging stuck loops | Opus | main session |
+| Implementation: scrapers, API, DB, frontend, Docker, tests | Sonnet | `Agent` with `model: sonnet` (e.g. `ecc:tdd-guide`, `general-purpose`) |
+| Docs, fixture capture, formatting, simple lookups, changelog | Haiku | `Agent` with `model: haiku` (e.g. `ecc:doc-updater`, `Explore`) |
+
+## ECC capabilities to use
+- Planning/review: `ecc:planner`, `ecc:architect`, `ecc:code-reviewer`, `ecc:python-reviewer`,
+  `ecc:security-reviewer`
+- Building: `ecc:tdd-guide` (tests first), `ecc:build-error-resolver`, skills `ecc:fastapi-patterns`,
+  `ecc:python-testing`, `ecc:docker-patterns`, `ecc:frontend-patterns`
+- Gates: `ecc:verification-loop`, `ecc:checkpoint`, `ecc:quality-gate`
+- Continuity: `ecc:save-session` at the end of each milestone, `ecc:resume-session` on restart
+- E2E/UI checks: `ecc:e2e-runner` or `ecc:browser-qa` against the running app at M2, M4, M10
+
+## GateGuard (kept enabled by decision)
+ECC's GateGuard blocks the first Bash call per session **and the first Write/Edit of each file** with a
+"Fact-Forcing Gate" error. That is expected: state the facts it asks for (current request, what the
+command/file does, which loader reads it, that nothing existing covers it), then retry the same call.
+Don't disable the hook and don't treat it as a failure. Subagent prompts must include this instruction
+and quote the milestone task they're working on, so they have a "verbatim instruction" to cite.
+
+## Gate definition (every milestone)
+A milestone is complete only when **all** of these hold:
+1. All its tasks are checked in PLAN.md.
+2. `uv run ruff check .` and `uv run pytest` pass.
+3. The milestone's specific acceptance checks pass (listed in PLAN.md).
+4. The review agent named in the milestone reports no HIGH/CRITICAL findings.
+5. Commit `mN: <summary>` + tag `mN`, then `git push origin <branch> --tags`.
+
+If a gate fails 3 times in a row on the same issue: stop, write the blocker into PLAN.md under
+"Blockers", commit as `wip(mN): blocked — <reason>`, push, and end the session with a summary.
+
+## Git
+- Work branch: `feat/v1`. Never commit to `master`, never force-push, never rewrite pushed history.
+  The user merges to master.
+- Commit messages: Conventional Commits. End with the attribution trailer configured by the harness.
+- Small commits within a milestone are fine. The tag marks the gate.
+
+## Stop-and-ask conditions (the only times to interrupt the user)
+- A new dependency outside the approved list seems necessary.
+- robots.txt or ToS clearly forbids the needed scraping path.
+- A secret/credential is needed that isn't in `.env`.
+- Docker isn't available when a container task starts.
+- Any destructive action outside `data/` or the repo working tree.
