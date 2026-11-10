@@ -2,3 +2,6 @@
 *.png binary
 *.webp binary
 *.jpg binary
+# Keep third-party and captured files byte-for-byte (vendor hashes in VERSIONS.md; real HTML)
+app/web/static/vendor/** -text
+tests/sources/fixtures/** -text
