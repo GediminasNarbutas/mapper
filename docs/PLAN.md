@@ -141,6 +141,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - [ ] Full `ecc:security-reviewer` pass + `uvx pip-audit`; fix all HIGH
 - [ ] Docker: verify non-root, only the data volume writable, image size sane, healthcheck passes
 - [ ] From M1 security review: explicit LAN network list instead of `ip.is_private`; `data/browser` dir mode 0700 + process umask 077; pin base images by digest
+- [ ] From M5 security review: Chromium runs `--no-sandbox` with the app's uid in the container, so a renderer exploit could read the app's /proc environ. Evaluate enabling the Chromium sandbox (userns/seccomp profile) or running the browser under a separate uid; at minimum move secrets out of the app process env (read from a 0400 file at startup)
 - [ ] `docs/DEPLOYMENT.md`: Windows dev (uv + Docker Desktop), plus **manual Unraid deployment, step by step for the user to run**: install Compose Manager, clone/copy the repo to the server, create `.env` with the LAN IP, map `/mnt/user/appdata/mapper` → `/app/data`, `docker compose up -d --build`, verify `/health`, update procedure (`git pull` + rebuild), backup/restore of `data/`, troubleshooting (ports, permissions PUID/PGID 99/100, shm)
 - [ ] `docs/TESTING.md`: unit/fixture tests, live smoke tests, manual UI checklist, CAPTCHA flow test
 - [ ] `README.md`: overview, screenshots, quickstart, architecture sketch
