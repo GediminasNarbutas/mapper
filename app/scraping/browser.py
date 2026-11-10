@@ -34,11 +34,16 @@ BLOCK_MARKERS = (
     "orchestrate/chl_page",
     "challenges.cloudflare.com",
     "cf-turnstile",
-    "g-recaptcha",
-    "h-captcha",
     "just a moment...",
     "attention required! | cloudflare",
+    # PerimeterX "press and hold" (aruodas.lt): the denied page's title and its challenge wrapper.
+    "access to this page has been denied",
+    "px-captcha-wrapper",
 )
+# Form widgets that ALSO sit on normal full pages (aruodas.lt detail pages embed a reCAPTCHA
+# contact form). They only mean "challenge" on a small interstitial page, never on a big one.
+WEAK_BLOCK_MARKERS = ("g-recaptcha", "h-captcha")
+WEAK_MARKER_MAX_HTML = 100_000
 
 
 # Environment variables Chromium may inherit. Everything else is dropped: Chromium loads hostile
@@ -93,6 +98,10 @@ def detect_block(status: int, html: str) -> str | None:
     for marker in BLOCK_MARKERS:
         if marker in lowered:
             return f"challenge marker {marker!r}"
+    if len(html) < WEAK_MARKER_MAX_HTML:
+        for marker in WEAK_BLOCK_MARKERS:
+            if marker in lowered:
+                return f"challenge marker {marker!r}"
     return None
 
 

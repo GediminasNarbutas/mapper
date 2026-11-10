@@ -91,10 +91,18 @@ def test_block_statuses(status: int) -> None:
         "<title>Just a moment...</title>",
         '<form id="challenge-form" class="cf-challenge">',
         '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>',
+        "<title>Access to this page has been denied</title>",  # PerimeterX (aruodas.lt)
+        '<div id="px-captcha-wrapper" dir="auto"></div>',
     ],
 )
 def test_challenge_markers(html: str) -> None:
     assert detect_block(200, html) is not None
+
+
+def test_recaptcha_form_on_a_big_normal_page_is_not_a_block() -> None:
+    # aruodas.lt detail pages embed a reCAPTCHA contact form in ~300 KB of real content.
+    html = '<button class="g-recaptcha"></button>' + "<p>listing</p>" * 20_000
+    assert detect_block(200, html) is None
 
 
 def test_cloudflare_beacon_script_alone_is_not_a_block() -> None:
