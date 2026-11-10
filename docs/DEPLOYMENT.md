@@ -160,10 +160,13 @@ mkdir -p /mnt/user/appdata/mapper-secrets
 cd /mnt/user/appdata/mapper-secrets
 printf '%s' '<the password>'    > app_password
 printf '%s' '<the webhook url>' > discord_webhook_url
-chown 99:100 app_password discord_webhook_url
+chown 99:100 . app_password discord_webhook_url   # the folder too, or uid 99 can't enter it
 chmod 400 app_password discord_webhook_url
 chmod 500 .
 ```
+
+If the app then says `APP_PASSWORD_FILE ... cannot be read`, check the owner (`ls -ln`), not the
+mode: never "fix" it with `chmod 755`/`777`, which would make the secrets readable to everyone.
 
 Then in `.env`, **delete** the `APP_PASSWORD=` and `DISCORD_WEBHOOK_URL=` lines and add:
 

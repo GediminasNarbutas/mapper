@@ -49,5 +49,7 @@ def configure_logging(settings: Settings) -> None:
 
     # httpx logs every request URL at INFO, and the Discord webhook URL is a secret: whatever
     # LOG_LEVEL says, these stay at WARNING (create_app enforces the same for tests).
-    for noisy in ("httpx", "httpcore"):
+    # websockets logs handshake headers (incl. `Authorization: Basic`) at DEBUG, and the access
+    # log isn't needed: keep them quiet too, so LOG_LEVEL=DEBUG can never print the password.
+    for noisy in ("httpx", "httpcore", "websockets", "uvicorn.access"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

@@ -149,7 +149,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - **Review:** `ecc:python-reviewer`
 
 ## M10 — Hardening, docs, release candidate
-- [ ] Full `ecc:security-reviewer` pass (to run by the orchestrator over the M10 diff); `uvx pip-audit`: done, no known vulnerabilities (2026-11-10, 40 locked requirements incl. dev)
+- [x] Full `ecc:security-reviewer` pass over the M10 diff: GATE PASS, no CRITICAL/HIGH/MEDIUM; 2 LOW fixed (secrets-dir ownership in DEPLOYMENT.md, log hygiene); `uvx pip-audit`: done, no known vulnerabilities (2026-11-10, 40 locked requirements incl. dev)
 - [x] Docker verified (2026-11-10): uid 99:100, read-only rootfs (writes to /app, /etc fail), only `/app/data` and tmpfs `/tmp` writable, cap_drop ALL + no-new-privileges, healthcheck `healthy`, image 3.86 GB on disk (1.12 GB compressed; Playwright base is ~3.6 GB), `docker history --no-trunc` and image env contain no secrets, no tests/docs/.git/.env in the image
 - [x] From M1 security review: explicit LAN network list; `data/browser` 0700 re-applied at every start + process umask 077 (Unraid share implications in DEPLOYMENT.md); base images pinned by digest
 - [x] From M5 security review: verified that `os.environ.pop` does NOT change `/proc/<pid>/environ` (it still shows the start environment), so `APP_PASSWORD_FILE` / `DISCORD_WEBHOOK_URL_FILE` were added (0 hits in `/proc/1/environ` with the file variant, login works) and the plain variables are popped from `os.environ` as well. Chromium sandbox evaluated, not enabled: default seccomp blocks `unshare -U`; works only with `seccomp=unconfined`/custom profile (see DEPLOYMENT.md security notes)

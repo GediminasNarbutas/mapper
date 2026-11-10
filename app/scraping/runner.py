@@ -326,7 +326,8 @@ def _with_detail(ctx: _Context, source: Source, raw: RawListing) -> RawListing:
     only costs this listing its exact position (it falls back to geocoding)."""
     ctx.details_used += 1
     if not _on_domain(raw.url, source.domain):
-        logger.warning("detail skipped, url not on %s: %s", source.domain, raw.url)
+        # %r: the URL is scraped (untrusted) and could carry CR/LF to forge log lines.
+        logger.warning("detail skipped, url not on %s: %r", source.domain, raw.url)
         return raw
     try:
         page = ctx.fetcher.fetch(source.name, raw.url)
