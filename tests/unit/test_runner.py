@@ -7,7 +7,6 @@ import httpx
 import pytest
 
 from app.db import repo
-from app.db.connection import connect, migrate
 from app.scraping import runner
 from app.scraping.base import ListingType, RawListing
 from app.scraping.browser import FetchedPage, SiteBlocked
@@ -81,16 +80,6 @@ class FakeGeocoder:
 
     def close(self) -> None:
         pass
-
-
-@pytest.fixture
-def conn(settings: Settings):
-    settings.ensure_dirs()
-    c = connect(settings.db_path)
-    migrate(c)
-    repo.insert_default_area(c, SEED_AREA.read_text(encoding="utf-8"))
-    yield c
-    c.close()
 
 
 def go(settings: Settings, sources, fetcher: FakeFetcher | None = None, **kw) -> RunResult:

@@ -21,11 +21,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.geo import Ring, point_in_polygon, validate_polygon
+from app.core.notify import Notifier
 from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.db.connection import connect, migrate
+from app.scraping import captcha
 from app.scraping.base import LISTING_TYPES, RawListing, Source
 from app.scraping.browser import BrowserFetcher, SiteBlocked
+from app.scraping.display import virtual_display
 from app.scraping.geocode import USER_AGENT, Geocoder
 from app.settings import Settings
 
@@ -319,17 +322,23 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
         res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT)
 
 
-def _run_source(ctx: _Context, source: Source, run_id: int) -> SourceResult:
-    res = SourceResult(name=source.name)
-    run_source_id = repo.create_run_source(ctx.conn, run_id, source.name)
+def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | None:
+    """Scrape one source into `res`, turning exceptions into a status. Returns the URL that
+    blocked us (for the CAPTCHA flow) when the source ended up blocked."""
+    blocked_url = None
     try:
         _scrape_source(ctx, source, res)
     except SiteBlocked as exc:
         res.status, res.error = "blocked", exc.reason[:ERROR_MAX_CHARS]
+        blocked_url = exc.url or source.search_urls(LISTING_TYPES)[0]
         logger.warning("source blocked source=%s reason=%s", source.name, exc.reason)
     except Exception as exc:  # noqa: BLE001 - isolate failures between sources
         res.status, res.error = "failed", _short_error(exc)
         logger.exception("source failed source=%s", source.name)
+    return blocked_url
+
+
+def _record_source(ctx: _Context, run_source_id: int, res: SourceResult) -> None:
     repo.finish_run_source(
         ctx.conn,
         run_source_id,
@@ -343,9 +352,37 @@ def _run_source(ctx: _Context, source: Source, run_id: int) -> SourceResult:
     )
     logger.info(
         "source done source=%s status=%s found=%d new=%d updated=%d price_changed=%d removed=%d",
-        source.name, res.status, res.found, res.new, res.updated, res.price_changed, res.removed,
+        res.name, res.status, res.found, res.new, res.updated, res.price_changed, res.removed,
     )  # fmt: skip
-    return res
+
+
+def _solve_blocked_source(
+    ctx: _Context, source: Source, blocked_url: str, reason: str, notifier: Notifier
+) -> SourceResult | None:
+    """Let a human solve the challenge of a blocked source in a headed browser (same profile),
+    then scrape the source again. Returns the new result, or None if it stays blocked
+    (cancelled, timed out, challenge still showing). Runs after all other sources, so one
+    waiting human never delays the rest of the run."""
+    settings = ctx.settings
+    with virtual_display(settings.in_container, settings.vnc_port) as display:
+        ctx.fetcher.begin_solve(source.name, blocked_url, display)
+        solve = captcha.registry.begin(source.name, blocked_url, settings.captcha_timeout_min * 60)
+        try:
+            notifier.captcha_needed(source.name, reason)
+            outcome = captcha.registry.wait(solve)
+            logger.info("event=solve_finished site=%s outcome=%s", source.name, outcome)
+            if outcome != "done":
+                return None
+            still = ctx.fetcher.solve_check(source.name)
+            if still:
+                logger.warning("event=solve_still_blocked site=%s reason=%s", source.name, still)
+                return None
+            res = SourceResult(name=source.name)
+            _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
+            return res if res.status != "blocked" else None
+        finally:
+            captcha.registry.finish(solve)
+            ctx.fetcher.end_solve(source.name)  # back to headless for later runs
 
 
 def run_scrape(
@@ -356,10 +393,13 @@ def run_scrape(
     fetcher: Any = None,
     geocoder: Any = None,
     http_client: httpx.Client | None = None,
+    notifier: Notifier | None = None,
 ) -> RunResult:
     """Run every source once. `fetcher` / `geocoder` / `http_client` are injectable for tests;
     by default they are the real browser, Nominatim geocoder and an httpx client."""
     settings.ensure_dirs()
+    notifier = notifier or Notifier(settings.discord_webhook_url, settings.public_base_url)
+    domains = {s.name: s.domain for s in sources}
     conn = connect(settings.db_path)
     result = RunResult(run_id=0, status="failed")  # run_id 0 = create_run never succeeded
     own_http = http_client is None
@@ -368,20 +408,51 @@ def run_scrape(
     try:
         migrate(conn)
         http = http or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
-        fetcher = fetcher or BrowserFetcher(settings.browser_dir)  # starts Chromium lazily
+        if fetcher is None:
+            if settings.test_fake_block:
+                from app.scraping.testhook import FakeBlockFetcher
+
+                fetcher = FakeBlockFetcher(settings.browser_dir, settings.test_fake_block)
+            else:
+                fetcher = BrowserFetcher(settings.browser_dir)  # starts Chromium lazily
         geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
         run_id = repo.create_run(conn, trigger)
         result.run_id = run_id
         area = repo.get_default_area(conn)
         ring = validate_polygon(json.loads(area["geojson"])) if area is not None else None
         ctx = _Context(settings, conn, fetcher, geocoder, http, ring, result)
+        # Blocked sources are parked and handled last (see _solve_blocked_source).
+        blocked: list[tuple[Source, int, str, str]] = []
         for source in sources:
-            result.sources.append(_run_source(ctx, source, run_id))
+            res = SourceResult(name=source.name)
+            run_source_id = repo.create_run_source(conn, run_id, source.name)
+            blocked_url = _attempt_source(ctx, source, res)
+            _record_source(ctx, run_source_id, res)
+            result.sources.append(res)
+            if blocked_url is not None:
+                blocked.append((source, run_source_id, blocked_url, res.error or "blocked"))
+        for source, run_source_id, blocked_url, reason in blocked:
+            index = next(i for i, r in enumerate(result.sources) if r.name == source.name)
+            if not settings.captcha_solve_enabled:
+                notifier.captcha_needed(source.name, reason, solve_enabled=False)
+                continue
+            try:
+                solved = _solve_blocked_source(ctx, source, blocked_url, reason, notifier)
+            except Exception:  # noqa: BLE001 - e.g. no display tools: the source just stays blocked
+                logger.exception("event=solve_failed site=%s", source.name)
+                continue
+            if solved is not None:
+                result.sources[index] = solved
+                _record_source(ctx, run_source_id, solved)
         statuses = {s.status for s in result.sources}
         if statuses <= {"ok"}:
             result.status = "ok"
         elif "ok" in statuses:
             result.status = "partial"
+    except Exception as exc:
+        # The run died before it could report per source. Tell the user, then let the caller log.
+        notifier.failure("whole run", _short_error(exc))
+        raise
     finally:
         # Each step is independent: a failing close must not skip finish_run or conn.close().
         try:
@@ -397,6 +468,7 @@ def run_scrape(
                         repo.finish_run(conn, result.run_id, result.status)
                 finally:
                     conn.close()
+    notifier.run_finished(result, domains)
     logger.info(
         "run done id=%d status=%s new_in_polygon=%d price_drops=%d",
         result.run_id, result.status, len(result.new_in_polygon), len(result.price_drops),

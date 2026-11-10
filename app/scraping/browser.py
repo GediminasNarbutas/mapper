@@ -44,9 +44,10 @@ BLOCK_MARKERS = (
 class SiteBlocked(Exception):
     """The site refused us or asked for a human (challenge/CAPTCHA). Not a code bug."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, url: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.url = url  # the page that blocked us; the CAPTCHA flow reopens it for a human
 
 
 @dataclass
@@ -111,7 +112,7 @@ class BrowserFetcher:
         self,
         browser_dir: Path,
         *,
-        headless: bool = True,  # M5 seam: the CAPTCHA flow reopens a site headed on Xvfb
+        headless: bool = True,
         limiter: RateLimiter | None = None,
     ) -> None:
         self.browser_dir = browser_dir
@@ -119,6 +120,10 @@ class BrowserFetcher:
         self.limiter = limiter or RateLimiter()
         self._playwright: Any = None
         self._contexts: dict[str, Any] = {}
+        # Sites currently reopened headed for a manual CAPTCHA solve, and the X display they use
+        # (None = the desktop, i.e. local dev).
+        self._headed: set[str] = set()
+        self._display: str | None = None
 
     def _context(self, site: str) -> Any:
         if site in self._contexts:
@@ -135,11 +140,20 @@ class BrowserFetcher:
         # Chromium's own sandbox needs user namespaces, which the hardened container
         # (cap_drop ALL, non-root uid) does not have. The container itself is the sandbox
         # there (Dockerfile sets IN_CONTAINER=1); on a dev machine keep Chromium's sandbox on.
+        headed = site in self._headed
+        options: dict[str, Any] = {}
+        if headed:
+            # A human works in this window: natural size, not Playwright's fixed viewport.
+            options["no_viewport"] = True
+            options["args"] = ["--window-position=0,0", "--window-size=1280,900"]
+            if self._display:
+                options["env"] = {**os.environ, "DISPLAY": self._display}
         ctx = self._playwright.chromium.launch_persistent_context(
             str(profile),
-            headless=self.headless,
+            headless=self.headless and not headed,
             chromium_sandbox=os.environ.get("IN_CONTAINER") != "1",
             locale="lt-LT",
+            **options,
         )
         ctx.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
         self._contexts[site] = ctx
@@ -158,10 +172,48 @@ class BrowserFetcher:
         html = page.content()
         reason = detect_block(status, html)
         if reason:
-            raise SiteBlocked(reason)
+            raise SiteBlocked(reason, url=page.url)
         if status >= 400:
             raise RuntimeError(f"HTTP {status} for {url}")
         return FetchedPage(url=page.url, status=status, html=html)
+
+    # ---- manual CAPTCHA solve (M5) ---------------------------------------------------------
+
+    def begin_solve(self, site: str, url: str, display: str | None) -> None:
+        """Reopen `site` headed on the SAME profile directory (so whatever the human solves lands
+        in the cookies later headless runs use) and show them the blocked page."""
+        self._close_context(site)
+        self._headed.add(site)
+        self._display = display
+        ctx = self._context(site)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        try:
+            page.goto(url, wait_until="domcontentloaded")
+        except Exception as exc:  # noqa: BLE001 - the window is still useful (user can navigate)
+            logger.warning("event=solve_goto_failed site=%s error=%s", site, type(exc).__name__)
+
+    def solve_check(self, site: str) -> str | None:
+        """Block reason if the headed page still shows a challenge, else None."""
+        ctx = self._contexts.get(site)
+        if ctx is None or not ctx.pages:
+            return "browser window is gone"
+        page = ctx.pages[0]
+        page.wait_for_timeout(1000)  # let a just-solved challenge finish redirecting
+        return detect_block(200, page.content())
+
+    def end_solve(self, site: str) -> None:
+        """Close the headed window; the next fetch opens a headless context again."""
+        self._close_context(site)
+        self._headed.discard(site)
+        self._display = None
+
+    def _close_context(self, site: str) -> None:
+        ctx = self._contexts.pop(site, None)
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception:  # noqa: BLE001 - closing is best effort, nothing to recover
+                logger.warning("closing browser context failed", exc_info=True)
 
     def close(self) -> None:
         for ctx in self._contexts.values():

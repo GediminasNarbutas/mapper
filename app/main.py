@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import area, health, listings, runs
+from app.api import area, captcha, health, listings, runs
 from app.core.geo import ring_to_geojson, validate_polygon
 from app.db import repo
 from app.db.connection import connect, migrate
@@ -66,6 +66,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(area.router)
     app.include_router(runs.router)
     app.include_router(listings.router)
+    app.include_router(captcha.router)
+    app.state.captcha_tokens = captcha.TokenStore()
     # Thumbnails live on disk (not in the image). StaticFiles refuses paths that escape the
     # directory, and the security middleware covers it. check_dir=False: the folder is created
     # in the lifespan, after this line runs.
