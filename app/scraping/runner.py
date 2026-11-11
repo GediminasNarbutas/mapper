@@ -1,0 +1,567 @@
+"""Runs one scrape across all enabled sources and records the outcome.
+
+Everything here executes in ONE worker thread (see start_background): it owns its own SQLite
+connection (WAL lets it write while the API reads) and its own Playwright browser.
+
+Per source, sequentially: fetch search pages -> parse -> (detail page for coordinates, only if
+needed) -> geocode -> upsert -> thumbnail. A failing or blocked source is recorded and the
+remaining sources still run.
+"""
+
+import json
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from app.core.dedupe import link_strength
+from app.core.geo import Ring, point_in_polygon, validate_polygon
+from app.core.notify import Notifier
+from app.core.urls import is_https_on_domain
+from app.db import repo
+from app.db.connection import connect, migrate
+from app.scraping import captcha
+from app.scraping.base import LISTING_TYPES, RawListing, Source
+from app.scraping.browser import BrowserFetcher, SiteBlocked
+from app.scraping.display import virtual_display
+from app.scraping.geocode import USER_AGENT, Geocoder
+from app.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+# A listing must be missing from this many consecutive successful runs to count as removed.
+MISS_LIMIT = 2
+THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+THUMBNAIL_DEADLINE_S = 20.0  # wall-clock cap per image; a slow trickle must not stall the run
+THUMBNAIL_EXTENSIONS = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/avif": "avif",
+}
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")  # becomes part of a file name
+ERROR_MAX_CHARS = 300
+# A listing whose detail page gave no exact coordinates is looked at again after this long
+# (not daily: most such pages never will, and each load costs 3-6 s of politeness delay).
+DETAIL_REFETCH_AFTER = timedelta(days=7)
+# Fields a page may omit one day without the listing having lost them.
+_KEEP_IF_MISSING = ("price", "area_m2", "plot_ares", "rooms", "address")
+
+# Fields compared to decide whether an existing listing was "updated".
+_TRACKED = (
+    "url", "title", "type", "price", "area_m2", "plot_ares", "rooms", "address", "lat", "lon",
+)  # fmt: skip
+
+
+@dataclass
+class ListingEvent:
+    """A listing worth telling the user about (M5 turns these into notifications)."""
+
+    listing_id: int
+    source: str
+    source_id: str
+    url: str
+    title: str
+    type: str
+    price: int | None
+    old_price: int | None = None  # set for price drops
+    also_on: list[str] = field(default_factory=list)  # newer duplicates on other sites
+    possibly_same_as: list[str] = field(default_factory=list)  # older, only weakly linked
+
+
+@dataclass
+class SourceResult:
+    name: str
+    status: str = "ok"  # ok / blocked / failed
+    found: int = 0
+    new: int = 0
+    updated: int = 0
+    price_changed: int = 0
+    removed: int = 0
+    error: str | None = None
+
+
+@dataclass
+class RunResult:
+    run_id: int
+    status: str  # ok / partial / failed
+    sources: list[SourceResult] = field(default_factory=list)
+    new_in_polygon: list[ListingEvent] = field(default_factory=list)
+    price_drops: list[ListingEvent] = field(default_factory=list)  # in polygon, price went down
+
+
+# ---- single-flight + background start (shared by the API and the scheduler) ---------------
+
+_run_lock = threading.Lock()
+
+
+def is_running() -> bool:
+    return _run_lock.locked()
+
+
+def start_background(settings: Settings, trigger: str) -> bool:
+    """Start a run in a new worker thread. False if one is already running (single flight)."""
+    if not _run_lock.acquire(blocking=False):
+        return False
+
+    def work() -> None:
+        # Imported here: the sources package imports parsers, which tests of this module
+        # do not need.
+        from app.scraping.sources import enabled_sources
+
+        try:
+            run_scrape(settings, enabled_sources(settings), trigger)
+        except Exception:
+            logger.exception("scrape run crashed")
+        finally:
+            _run_lock.release()
+
+    threading.Thread(target=work, name="scrape-run", daemon=True).start()
+    return True
+
+
+# ---- helpers -------------------------------------------------------------------------------
+
+
+def _short_error(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"[:ERROR_MAX_CHARS]
+
+
+def _on_domain(url: str, domain: str) -> bool:
+    """Only follow https links on the source's own domain (listing URLs come from scraped HTML)."""
+    return is_https_on_domain(url, domain)
+
+
+def download_thumbnail(
+    client: httpx.Client, url: str, thumbnails_dir: Path, source: str, source_id: str
+) -> str | None:
+    """Download an image once to <thumbnails_dir>/<source>/<source_id>.<ext>.
+
+    Returns the path relative to thumbnails_dir, or None. No resizing (no image library is
+    approved): the caller passes the site's own thumbnail-sized URL, and we cap the size.
+    """
+    if not _SAFE_ID.match(source_id) or not _SAFE_ID.match(source):
+        return None
+    if urlsplit(url).scheme != "https":
+        return None
+    deadline = time.monotonic() + THUMBNAIL_DEADLINE_S
+    try:
+        with client.stream("GET", url) as response:
+            content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+            ext = THUMBNAIL_EXTENSIONS.get(content_type)
+            if response.status_code != 200 or ext is None:
+                return None
+            declared = response.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > THUMBNAIL_MAX_BYTES:
+                return None
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data.extend(chunk)
+                if len(data) > THUMBNAIL_MAX_BYTES or time.monotonic() > deadline:
+                    return None
+    except httpx.HTTPError as exc:
+        logger.info("thumbnail download failed source=%s id=%s error=%s", source, source_id, exc)
+        return None
+    target = thumbnails_dir / source / f"{source_id}.{ext}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".part")
+    tmp.write_bytes(bytes(data))
+    tmp.replace(target)  # atomic, so a crash never leaves a truncated image behind
+    return f"{source}/{source_id}.{ext}"
+
+
+@dataclass
+class _Context:
+    """What one source run needs; bundled so helpers take one argument."""
+
+    settings: Settings
+    conn: Any
+    fetcher: Any
+    geocoder: Any
+    http: httpx.Client
+    ring: Ring | None
+    result: RunResult
+    details_used: int = 0  # detail pages fetched so far for the current source
+
+
+def _group_and_filter_events(conn: Any, result: RunResult) -> None:
+    """Cross-site dedupe after the sources ran, then trim the "new listing" events. A new
+    listing that has a STRONG link (see core.dedupe.link_strength) to an older member of its
+    group is the same property already known from another site: suppressed (listings found in
+    this very run on two sites produce one message, the older one's). With only a WEAK link to
+    older members it might be a different property, so it is announced "possibly the same as
+    <sites>". "also on <sites>" lists newer members. Price drops are untouched: a drop on any
+    member is news."""
+    changed = repo.recompute_groups(conn)
+    kept = []
+    for event in result.new_in_polygon:
+        group_id = repo.get_group_id(conn, event.listing_id)
+        members = repo.group_members(conn, group_id) if group_id is not None else []
+        me = next((m for m in members if m["id"] == event.listing_id), None)
+        older = [m for m in members if m["id"] < event.listing_id]
+        if me is not None and any(link_strength(me, m) == "strong" for m in older):
+            logger.info(
+                "event=notify_suppressed listing_id=%d group_id=%d", event.listing_id, group_id
+            )
+            continue  # an older member is certainly the same property: not new
+        event.possibly_same_as = sorted({m["source"] for m in older})
+        event.also_on = sorted({m["source"] for m in members if m["id"] > event.listing_id})
+        kept.append(event)
+    logger.info(
+        "event=dedupe changed=%d new_suppressed=%d", changed, len(result.new_in_polygon) - len(kept)
+    )
+    result.new_in_polygon = kept
+
+
+def _suppress_ignored_drops(conn: Any, result: RunResult) -> None:
+    """Drop price-drop events of listings whose price alerts are muted (the listing or any active
+    member of its group; groups are fresh at this point). New-listing alerts are unaffected."""
+    kept = []
+    for event in result.price_drops:
+        if repo.is_price_alerts_ignored(conn, event.listing_id):
+            logger.info(
+                "event=notify_suppressed reason=price_alerts_ignored listing_id=%d",
+                event.listing_id,
+            )
+            continue
+        kept.append(event)
+    result.price_drops = kept
+
+
+def _detail_due(existing: Any) -> bool:
+    """True if the detail page was never fetched, or not within DETAIL_REFETCH_AFTER."""
+    fetched = existing["detail_fetched_at"] if existing is not None else None
+    if not fetched:
+        return True
+    try:
+        when = datetime.strptime(fetched, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return True
+    return datetime.now(UTC) - when >= DETAIL_REFETCH_AFTER
+
+
+def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: SourceResult) -> None:
+    existing = repo.get_listing(ctx.conn, raw.source, raw.source_id)
+    detail_fetched_at = existing["detail_fetched_at"] if existing is not None else None
+    if existing is not None:
+        # Seed what this page omits (price hidden, address only known from the detail page)
+        # from the stored row, so geocoding and the saved values keep what was learned.
+        for key in _KEEP_IF_MISSING:
+            attr = "price_eur" if key == "price" else key
+            if getattr(raw, attr) is None and existing[key] is not None:
+                setattr(raw, attr, existing[key])
+
+    if raw.lat is None and existing is not None and existing["geo_precision"] == "exact":
+        raw.lat, raw.lon = existing["lat"], existing["lon"]  # coordinates never change; reuse
+    elif (
+        raw.lat is None
+        and hasattr(source, "parse_detail")
+        and _detail_due(existing)
+        and ctx.details_used < ctx.settings.scrape_max_details
+    ):
+        raw = _with_detail(ctx, source, raw)
+        detail_fetched_at = repo.now()  # also after a plain failure: retry in a week, not daily
+
+    geo = ctx.geocoder.resolve(raw)
+    if geo is not None:
+        lat, lon, precision = geo
+    elif existing is not None:
+        lat, lon, precision = existing["lat"], existing["lon"], existing["geo_precision"]
+    else:
+        lat = lon = precision = None
+    in_polygon = None
+    if lat is not None and lon is not None and ctx.ring is not None:
+        in_polygon = int(point_in_polygon(lon, lat, ctx.ring))
+
+    thumbnail = existing["thumbnail_path"] if existing is not None else None
+    if thumbnail is not None and not (ctx.settings.thumbnails_dir / thumbnail).is_file():
+        thumbnail = None  # file vanished (volume wiped): fetch again
+    image_hosts = getattr(source, "image_hosts", (source.domain,))
+    if (
+        thumbnail is None
+        and raw.thumbnail_url
+        and any(_on_domain(raw.thumbnail_url, host) for host in image_hosts)
+    ):
+        thumbnail = download_thumbnail(
+            ctx.http, raw.thumbnail_url, ctx.settings.thumbnails_dir, raw.source, raw.source_id
+        )
+
+    values: dict[str, Any] = {
+        "source": raw.source,
+        "source_id": raw.source_id,
+        "url": raw.url,
+        "title": raw.title,
+        "type": raw.type,
+        "price": raw.price_eur,
+        "area_m2": raw.area_m2,
+        "plot_ares": raw.plot_ares,
+        "rooms": raw.rooms,
+        "address": raw.address,
+        "lat": lat,
+        "lon": lon,
+        "geo_precision": precision,
+        "thumbnail_path": thumbnail,
+        "in_polygon": in_polygon,
+        "detail_fetched_at": detail_fetched_at,
+    }
+    event = ListingEvent(0, raw.source, raw.source_id, raw.url, raw.title, raw.type, raw.price_eur)
+
+    if existing is None:
+        event.listing_id = repo.insert_listing(ctx.conn, values)
+        res.new += 1
+        if in_polygon == 1:
+            ctx.result.new_in_polygon.append(event)
+        return
+
+    event.listing_id = existing["id"]
+    old_price = existing["price"]
+    price_differs = values["price"] is not None and values["price"] != old_price
+    repo.update_listing(
+        ctx.conn, existing["id"], values, values["price"] if price_differs else None
+    )
+    if any(values[k] != existing[k] for k in _TRACKED):
+        res.updated += 1
+    if price_differs and old_price is not None:
+        res.price_changed += 1
+        if values["price"] < old_price and in_polygon == 1:
+            event.old_price = old_price
+            ctx.result.price_drops.append(event)
+
+
+def _with_detail(ctx: _Context, source: Source, raw: RawListing) -> RawListing:
+    """Fetch the detail page for coordinates. A block aborts the source; any other problem
+    only costs this listing its exact position (it falls back to geocoding)."""
+    ctx.details_used += 1
+    if not _on_domain(raw.url, source.domain):
+        # %r: the URL is scraped (untrusted) and could carry CR/LF to forge log lines.
+        logger.warning("detail skipped, url not on %s: %r", source.domain, raw.url)
+        return raw
+    try:
+        page = ctx.fetcher.fetch(source.name, raw.url)
+        return source.parse_detail(page.html, raw)  # type: ignore[attr-defined]
+    except SiteBlocked:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one bad detail page must not sink the source
+        logger.warning("detail failed source=%s id=%s error=%s", raw.source, raw.source_id, exc)
+        return raw
+
+
+def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
+    seen: set[str] = set()
+    complete = True  # False when we stopped early; then "not seen" proves nothing
+    ctx.details_used = 0
+
+    for start_url in source.search_urls(LISTING_TYPES):
+        url: str | None = start_url
+        pages = 0
+        while url:
+            if pages >= ctx.settings.scrape_max_pages:
+                logger.warning("page cap reached source=%s url=%s", source.name, start_url)
+                complete = False
+                break
+            if not _on_domain(url, source.domain):
+                raise ValueError(f"refusing to fetch off-domain url {url[:200]}")
+            page = ctx.fetcher.fetch(source.name, url)
+            pages += 1
+            listings, next_url, raw_count = source.parse_list(page.html, page.url)
+            if raw_count == 0 and next_url:
+                # The site says more pages follow, yet this one shows no cards at all: a soft
+                # block or changed markup. Stopping quietly would pass a truncated crawl off
+                # as complete. (Cards the parser dropped, e.g. all sold, do not count here.)
+                raise SiteBlocked("empty results page although a next page exists")
+            if not listings and raw_count > 0:
+                url = next_url  # every card was filtered out (sold/rented): keep paging
+                continue
+            fresh = [item for item in listings if item.source_id not in seen]
+            if not fresh:  # the site repeated itself (or no results): the genuine end
+                break
+            for raw in fresh:
+                seen.add(raw.source_id)
+                _process_listing(ctx, source, raw, res)
+            url = next_url
+
+    res.found = len(seen)
+    if not seen:
+        # A Palanga search normally has results; none at all smells like a soft block
+        # (empty shell page, changed markup). Do not count anything as removed.
+        raise SiteBlocked("no listings found on any results page")
+    if complete:
+        res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT)
+
+
+def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | None:
+    """Scrape one source into `res`, turning exceptions into a status. Returns the URL that
+    blocked us (for the CAPTCHA flow) when the source ended up blocked."""
+    blocked_url = None
+    try:
+        _scrape_source(ctx, source, res)
+    except SiteBlocked as exc:
+        res.status, res.error = "blocked", exc.reason[:ERROR_MAX_CHARS]
+        blocked_url = exc.url or source.search_urls(LISTING_TYPES)[0]
+        logger.warning("source blocked source=%s reason=%s", source.name, exc.reason)
+    except Exception as exc:  # noqa: BLE001 - isolate failures between sources
+        res.status, res.error = "failed", _short_error(exc)
+        logger.exception("source failed source=%s", source.name)
+    return blocked_url
+
+
+def _record_source(ctx: _Context, run_source_id: int, res: SourceResult) -> None:
+    repo.finish_run_source(
+        ctx.conn,
+        run_source_id,
+        status=res.status,
+        found=res.found,
+        new_count=res.new,
+        updated=res.updated,
+        price_changed=res.price_changed,
+        removed=res.removed,
+        error=res.error,
+    )
+    logger.info(
+        "source done source=%s status=%s found=%d new=%d updated=%d price_changed=%d removed=%d",
+        res.name, res.status, res.found, res.new, res.updated, res.price_changed, res.removed,
+    )  # fmt: skip
+
+
+def _solve_blocked_source(
+    ctx: _Context, source: Source, blocked_url: str, reason: str, notifier: Notifier
+) -> SourceResult | None:
+    """Let a human solve the challenge of a blocked source in a headed browser (same profile),
+    then scrape the source again. Returns the new result, or None if it stays blocked
+    (cancelled, timed out, challenge still showing). Runs after all other sources, so one
+    waiting human never delays the rest of the run."""
+    settings = ctx.settings
+    with virtual_display(settings.in_container, settings.vnc_port) as display:
+        solve = None
+        try:
+            ctx.fetcher.begin_solve(source.name, blocked_url, display.name if display else None)
+            solve = captcha.registry.begin(
+                source.name,
+                blocked_url,
+                settings.captcha_timeout_min * 60,
+                vnc_password=display.vnc_password if display else "",
+            )
+            notifier.captcha_needed(source.name, reason)
+            outcome = captcha.registry.wait(solve)
+            logger.info("event=solve_finished site=%r outcome=%s", source.name, outcome)
+            if outcome != "done":
+                return None
+            still = ctx.fetcher.solve_check(source.name)
+            if still:
+                logger.warning("event=solve_still_blocked site=%r reason=%s", source.name, still)
+                return None
+            res = SourceResult(name=source.name)
+            _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
+            return res if res.status != "blocked" else None
+        finally:
+            # Runs even when begin_solve itself failed halfway (window open, no solve yet).
+            if solve is not None:
+                captcha.registry.finish(solve)
+            ctx.fetcher.end_solve(source.name)  # back to headless for later runs
+
+
+def run_scrape(
+    settings: Settings,
+    sources: list[Source],
+    trigger: str,
+    *,
+    fetcher: Any = None,
+    geocoder: Any = None,
+    http_client: httpx.Client | None = None,
+    notifier: Notifier | None = None,
+) -> RunResult:
+    """Run every source once. `fetcher` / `geocoder` / `http_client` are injectable for tests;
+    by default they are the real browser, Nominatim geocoder and an httpx client."""
+    settings.ensure_dirs()
+    notifier = notifier or Notifier(settings.discord_webhook_url, settings.public_base_url)
+    domains = {s.name: s.domain for s in sources}
+    conn = connect(settings.db_path)
+    result = RunResult(run_id=0, status="failed")  # run_id 0 = create_run never succeeded
+    own_http = http_client is None
+    http = http_client
+    own_fetcher = fetcher is None
+    try:
+        migrate(conn)
+        http = http or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
+        if fetcher is None:
+            if settings.test_fake_block:
+                from app.scraping.testhook import FakeBlockFetcher
+
+                fetcher = FakeBlockFetcher(settings.browser_dir, settings.test_fake_block)
+            else:
+                fetcher = BrowserFetcher(settings.browser_dir)  # starts Chromium lazily
+        geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
+        run_id = repo.create_run(conn, trigger)
+        result.run_id = run_id
+        area = repo.get_default_area(conn)
+        ring = validate_polygon(json.loads(area["geojson"])) if area is not None else None
+        ctx = _Context(settings, conn, fetcher, geocoder, http, ring, result)
+        # Blocked sources are parked and handled last (see _solve_blocked_source).
+        blocked: list[tuple[Source, int, str, str]] = []
+        for source in sources:
+            res = SourceResult(name=source.name)
+            run_source_id = repo.create_run_source(conn, run_id, source.name)
+            blocked_url = _attempt_source(ctx, source, res)
+            _record_source(ctx, run_source_id, res)
+            result.sources.append(res)
+            if blocked_url is not None:
+                blocked.append((source, run_source_id, blocked_url, res.error or "blocked"))
+        for source, run_source_id, blocked_url, reason in blocked:
+            index = next(i for i, r in enumerate(result.sources) if r.name == source.name)
+            if not settings.captcha_solve_enabled:
+                notifier.captcha_needed(source.name, reason, solve_enabled=False)
+                continue
+            try:
+                solved = _solve_blocked_source(ctx, source, blocked_url, reason, notifier)
+            except Exception:  # noqa: BLE001 - e.g. no display tools: the source just stays blocked
+                logger.exception("event=solve_failed site=%r", source.name)
+                continue
+            if solved is not None:
+                result.sources[index] = solved
+                _record_source(ctx, run_source_id, solved)
+        try:
+            _group_and_filter_events(conn, result)
+        except Exception:  # noqa: BLE001 - a dedupe problem must not lose the run's results
+            logger.exception("event=dedupe_failed")
+        try:
+            _suppress_ignored_drops(conn, result)
+        except Exception:  # noqa: BLE001 - on failure the alerts go out rather than get lost
+            logger.exception("event=ignore_filter_failed")
+        statuses = {s.status for s in result.sources}
+        if statuses <= {"ok"}:
+            result.status = "ok"
+        elif "ok" in statuses:
+            result.status = "partial"
+    except Exception as exc:
+        # The run died before it could report per source. Tell the user, then let the caller log.
+        notifier.failure("whole run", _short_error(exc))
+        raise
+    finally:
+        # Each step is independent: a failing close must not skip finish_run or conn.close().
+        try:
+            if own_fetcher and fetcher is not None:
+                fetcher.close()
+        finally:
+            try:
+                if own_http and http is not None:
+                    http.close()
+            finally:
+                try:
+                    if result.run_id:
+                        repo.finish_run(conn, result.run_id, result.status)
+                finally:
+                    conn.close()
+    notifier.run_finished(result, domains)
+    logger.info(
+        "run done id=%d status=%s new_in_polygon=%d price_drops=%d",
+        result.run_id, result.status, len(result.new_in_polygon), len(result.price_drops),
+    )  # fmt: skip
+    return result

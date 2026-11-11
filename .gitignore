@@ -1,0 +1,16 @@
+# secrets
+.env
+secrets/
+# runtime data (db, browser profiles/cookies, thumbnails, logs)
+data/
+*.db
+*.db-*
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+# tooling
+playwright-report/
+test-results/

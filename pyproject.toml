@@ -1,0 +1,41 @@
+[project]
+name = "mapper"
+version = "0.1.0"
+description = "Local LAN-only real estate listing monitor for the Palanga coast"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "apscheduler<4",
+    "beautifulsoup4>=4.15.0",
+    "fastapi>=0.162.2",
+    "httpx>=0.28.1",
+    "playwright==1.64.1",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.4",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = '-m "not live and not e2e"'
+markers = [
+    "live: hits real websites (manual, rate-limited)",
+    "e2e: browser tests against a locally started app (run with -m e2e)",
+]

@@ -1,0 +1,177 @@
+// The editable search-area polygon: load, draw, edit (Leaflet-Geoman), save, cancel, history.
+(function () {
+  const map = window.mapperMap;
+  const el = {
+    edit: document.getElementById("btn-edit"),
+    draw: document.getElementById("btn-draw"),
+    save: document.getElementById("btn-save"),
+    cancel: document.getElementById("btn-cancel"),
+    revert: document.getElementById("btn-revert"),
+    history: document.getElementById("history"),
+    help: document.getElementById("help"),
+    status: document.getElementById("status"),
+  };
+  const POLYGON_STYLE = { color: "#2563eb", weight: 3 };
+
+  let polygon = null; // the single Leaflet polygon currently on the map
+
+  function say(message, kind) {
+    // textContent (not innerHTML): messages can contain text that came from the server.
+    el.status.textContent = message;
+    el.status.className = kind || "";
+  }
+
+  // The server stores GeoJSON as [lon, lat]; Leaflet wants [lat, lon].
+  function geometryToLatLngs(geometry) {
+    const ring = geometry.coordinates[0];
+    return ring.slice(0, -1).map((p) => [p[1], p[0]]); // drop the closing duplicate point
+  }
+
+  function polygonToGeometry() {
+    // Single outer ring only (the server rejects holes). Close the ring explicitly.
+    const points = polygon.getLatLngs()[0].map((ll) => [ll.lng, ll.lat]);
+    points.push(points[0]);
+    return { type: "Polygon", coordinates: [points] };
+  }
+
+  async function api(method, path, body) {
+    const options = { method: method, credentials: "same-origin", headers: {} };
+    if (body !== undefined) {
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    // For PUT/POST the browser adds the Origin header by itself, which the server's
+    // same-origin check relies on.
+    const response = await fetch(path, options);
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (e) {
+      // non-JSON body: leave data as null
+    }
+    if (!response.ok) {
+      const detail = data && data.detail;
+      // Our own errors carry a string; FastAPI's generic validation errors carry a list.
+      throw new Error(
+        typeof detail === "string" ? detail : "Request failed (" + response.status + ")"
+      );
+    }
+    return data;
+  }
+
+  function showPolygon(geometry, fit) {
+    if (polygon) {
+      polygon.pm.disable();
+      map.removeLayer(polygon);
+    }
+    polygon = L.polygon(geometryToLatLngs(geometry), POLYGON_STYLE).addTo(map);
+    if (fit) map.fitBounds(polygon.getBounds().pad(0.1));
+  }
+
+  function setEditing(on) {
+    el.edit.hidden = on;
+    el.draw.hidden = !on;
+    el.save.hidden = !on;
+    el.cancel.hidden = !on;
+    el.help.hidden = !on;
+    el.revert.disabled = on;
+    el.history.disabled = on;
+    map.pm.disableDraw();
+    if (on) {
+      // allowSelfIntersection: the server does not check it either; don't block the user mid-edit.
+      polygon.pm.enable({ allowSelfIntersection: true, snappable: false });
+    } else {
+      polygon.pm.disable();
+    }
+  }
+
+  async function loadHistory() {
+    const items = await api("GET", "/api/area/history");
+    el.history.replaceChildren();
+    for (const item of items) {
+      const option = document.createElement("option");
+      option.value = String(item.id);
+      option.textContent =
+        "#" + item.id + "  " + item.created_at + "  (" + item.vertex_count + " points)" +
+        (item.is_default ? "  - current" : "");
+      option.selected = item.is_default;
+      el.history.appendChild(option);
+    }
+  }
+
+  // The server recomputes which listings are inside the area whenever it changes, so the
+  // listings must be fetched again (filters.js listens for this).
+  function listingsChanged() {
+    document.dispatchEvent(new Event("mapper:refresh"));
+  }
+
+  async function refresh(fit) {
+    const area = await api("GET", "/api/area");
+    showPolygon(area.geojson, fit);
+    await loadHistory();
+  }
+
+  el.edit.addEventListener("click", () => {
+    setEditing(true);
+    say("Editing. Save keeps your changes, Cancel discards them.");
+  });
+
+  el.draw.addEventListener("click", () => {
+    // The old polygon stays on the map until the new one is finished, so Cancel is still safe.
+    polygon.pm.disable();
+    map.pm.enableDraw("Polygon", { allowSelfIntersection: true, snappable: false });
+    say("Click points on the map; click the first point again to close the shape.");
+  });
+
+  map.on("pm:create", (event) => {
+    if (event.shape !== "Polygon") return;
+    // Keep exactly one polygon: the freshly drawn one replaces the old one. Closing the
+    // ring joins all clicked points into a single plot.
+    map.removeLayer(polygon);
+    polygon = event.layer;
+    polygon.setStyle(POLYGON_STYLE);
+    setEditing(true);
+    say("New area drawn. Save to keep it.");
+  });
+
+  el.save.addEventListener("click", async () => {
+    try {
+      const saved = await api("PUT", "/api/area", polygonToGeometry());
+      showPolygon(saved.geojson, false);
+      setEditing(false);
+      await loadHistory();
+      listingsChanged();
+      say("Saved as version #" + saved.id + ".", "ok");
+    } catch (e) {
+      // Stay in edit mode so the user can fix the shape.
+      say(e.message, "error");
+    }
+  });
+
+  el.cancel.addEventListener("click", async () => {
+    try {
+      const area = await api("GET", "/api/area");
+      showPolygon(area.geojson, false);
+      setEditing(false);
+      say("Changes discarded.");
+    } catch (e) {
+      say(e.message, "error");
+    }
+  });
+
+  el.revert.addEventListener("click", async () => {
+    const id = el.history.value;
+    if (!id) return;
+    try {
+      const saved = await api("POST", "/api/area/revert/" + encodeURIComponent(id));
+      showPolygon(saved.geojson, true);
+      await loadHistory();
+      listingsChanged();
+      say("Version #" + id + " restored and saved as #" + saved.id + ".", "ok");
+    } catch (e) {
+      say(e.message, "error");
+    }
+  });
+
+  refresh(true).catch((e) => say(e.message, "error"));
+})();

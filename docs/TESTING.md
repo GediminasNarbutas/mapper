@@ -1,0 +1,186 @@
+# Testing
+
+Four layers, from fast and offline to manual and live. Run everything from the repo root.
+
+| Layer | Command | Network | When |
+|---|---|---|---|
+| Unit + fixture tests | `uv run pytest` | none | every change; must be green at every commit |
+| Browser (e2e) tests | `uv run pytest -m e2e` | none (map tiles are stubbed) | before a gate / after UI changes |
+| Live smoke tests | `uv run pytest -m live -k <site>` | real sites | by hand, one site at a time |
+| Manual checks | this file | LAN / real sites | after deploying |
+
+Lint and format: `uv run ruff check . && uv run ruff format --check .` (both must be clean).
+
+## 1. Unit and fixture tests
+
+`uv run pytest` (default; the `live` and `e2e` markers are deselected in `pyproject.toml`).
+About 590 tests, around 40 seconds.
+
+- `tests/unit/`: pure logic (geometry, dedupe, settings, security middleware, notifier payloads,
+  runner, CAPTCHA state machine, migrations, API routes through FastAPI's test client).
+- `tests/sources/test_<site>.py`: each source's parser against saved, redacted pages in
+  `tests/sources/fixtures/<site>/`. Never edit a fixture to make a test pass unless the site's
+  markup really changed.
+- `tests/unit/test_check_fixtures.py` runs the fixture redaction checker (below) over every
+  committed fixture.
+
+One test file or one test: `uv run pytest tests/unit/test_security.py -q`,
+`uv run pytest -k aruodas -q`.
+
+### Fixture checker
+
+```
+uv run python scripts/check_fixtures.py     # exit 0 = no personal data found
+```
+
+Scans `tests/sources/fixtures/` for phone numbers, emails, seller/agent names, nonces, API keys.
+Run it before committing any new fixture; git history keeps whatever you commit.
+
+## 2. Browser tests (e2e)
+
+One-time: `uv run playwright install chromium`.
+
+```
+uv run pytest -m e2e
+```
+
+Starts a real uvicorn process on a free port with a temporary data directory and fixture-derived
+listings, drives it with headless Chromium (polygon editing, filters, list/map sync, popups, the
+CAPTCHA page) and tears it down. Map tiles are replaced by a blank PNG, so no internet is needed.
+
+## 3. Live smoke tests
+
+```
+uv run pytest -m live -k domoplius       # one site
+```
+
+Each test loads **one** real page through the same browser module the app uses, then checks that
+the parser still understands it. They are rate limited like a real run and use the persistent
+profile in `data/browser/<site>/`. Do not loop them and do not run all of them at once.
+
+Failures mean the site's markup (or your network) changed: compare with the fixtures and, if the
+site really changed, capture new fixtures following `docs/adding-a-source.md`.
+
+**A SKIP is not a failure.** `aruodas` and `skelbiu` sit behind PerimeterX and Cloudflare. A
+headless load is normally challenged (HTTP 403); the test then skips with the reason
+"blocked ... solve it manually". That mirrors the app, which records the source as *blocked* and
+starts the manual-solve flow. It only turns into a pass after a human solved the challenge in the
+same profile (section 6).
+
+## 4. Manual UI checklist
+
+Start the app (`docker compose up -d --build`, or uvicorn) with some data: either a scrape
+(`SOURCES=domoplius,kampas,capital SCRAPE_MAX_PAGES=1 SCRAPE_MAX_DETAILS=2`) or an existing
+database. Log in, then tick each item:
+
+**Map and polygon**
+- [ ] The polygon is drawn along the coast; markers are clustered when zoomed out and split when
+      zooming in.
+- [ ] Marker colours differ per type (apartment / house / land); approximate locations, new
+      listings and price drops look distinct.
+- [ ] Edit mode: **add a vertex** (drag a midpoint handle), **move a vertex**, **remove a vertex**
+      (right-click it), **draw a new** polygon (it merges into a single polygon).
+- [ ] **Save** -> reload the page -> the edited polygon persists and the listing set changes
+      accordingly (listings outside disappear from map and list).
+- [ ] **Cancel** discards edits (polygon returns to the saved one).
+- [ ] History/**Revert** restores an earlier polygon version.
+
+**Listings**
+- [ ] Filters (price min/max, type, area, source, status new / price dropped / removed) narrow
+      both the map and the list; clearing them restores everything.
+- [ ] **Ignore price alerts**: the popup button ("Ignore price alerts" / "Watch price alerts") and
+      the bell in a list row mute/unmute the property; the pin and row turn faded with a muted
+      bell, Show "Ignored" / "Not ignored" filter accordingly (and survive a reload). After a
+      price drop on an ignored property, Scrape now sends no price-drop message
+      (`event=notify_suppressed reason=price_alerts_ignored` in the logs); new-listing alerts
+      are unaffected.
+- [ ] The list is sortable by every column; clicking a row highlights and centres its marker;
+      clicking a marker highlights the row (list/map stay in sync).
+- [ ] Hovering a marker shows a card: thumbnail, price, type, m2 / ares, address.
+- [ ] Clicking a marker opens a popup with link(s) to the original listing(s). The link opens in
+      a new tab. A property listed on two sites shows one marker with both links and prices.
+- [ ] **Mark all seen** clears the "new" highlighting (it is per browser, stored in localStorage).
+
+**Operations**
+- [ ] **Scrape now** starts a run; the status panel shows it running, then the per-site result
+      (counts, errors); pressing it twice does not start two runs.
+- [ ] A blocked site shows in the status panel with a solve link `/captcha/<site>`.
+- [ ] Scraped text containing HTML (try a listing title with `<b>x</b>`; the e2e suite has one)
+      is shown literally, never rendered.
+
+## 5. Discord notification test
+
+1. Put a webhook URL in `.env` (`DISCORD_WEBHOOK_URL`, or the secrets file) and restart.
+2. Trigger a notification. Easiest without waiting for real data: do the simulated CAPTCHA block
+   below; its "CAPTCHA needed" message goes to Discord and contains the solve link. Alternatively
+   delete one listing from the DB (`sqlite3 data/mapper.db "delete from listings where id=(select min(id) from listings)"`),
+   then Scrape now: it is announced as a new listing.
+3. Check Discord for the message and that the link opens the app.
+4. `docker compose logs app | grep notify` should show `event=notify_sent`. The webhook URL must
+   not appear anywhere in the logs (`docker compose logs app | grep -c discord.com/api` -> 0).
+5. With an empty webhook, the same action logs `event=notify_skipped reason=no_webhook`.
+
+More than 5 new listings in one run are sent as a single digest message.
+
+## 6. CAPTCHA flow test
+
+### Simulated block (no real site needed)
+
+Uses a fake source that is blocked once, then succeeds after you click Done. It only activates
+when **both** variables below are set, so it cannot be switched on by accident.
+
+`docker-compose.test.yml` (keep it out of git; delete it afterwards):
+
+```yaml
+services:
+  app:
+    environment:
+      MAPPER_TESTING: "1"
+      MAPPER_TEST_FAKE_BLOCK: headed   # "1" = no browser at all, "headed" = real headed Chromium + noVNC
+```
+
+```
+docker compose -f docker-compose.yml -f docker-compose.test.yml up -d --build
+```
+
+Then, in the UI:
+
+1. **Scrape now**. The status panel shows source `fakeblock` as blocked, with a solve link.
+2. Open `/captcha/fakeblock`. With `headed` you see an orange "Fake CAPTCHA challenge" page inside
+   the noVNC view and can click on it. With `1` there is no browser; the page still loads.
+3. Click **Done**. The run resumes and stores the listing "Test flat after CAPTCHA".
+4. Negative checks: `/captcha/fakeblock` without credentials -> 401; the noVNC WebSocket with a
+   wrong `Origin` is refused; leaving it alone for `CAPTCHA_TIMEOUT_MIN` skips the site.
+
+The automated version of this is `tests/e2e/test_captcha_ui.py` and `tests/unit/test_captcha.py`.
+
+### Real challenge (aruodas.lt / skelbiu.lt): OPEN, needs you
+
+Acceptance item of milestone M8 that can only be done by a human against the real sites, after
+deploying (the sites block headless access, so this cannot be automated or faked):
+
+1. Deploy as in `DEPLOYMENT.md` with a working `PUBLIC_BASE_URL` and Discord webhook.
+2. Set `SOURCES=aruodas,skelbiu` (or leave empty for all), then **Scrape now**.
+3. Expected: both sources are marked blocked, Discord posts `/captcha/aruodas` and
+   `/captcha/skelbiu` links.
+4. Open the link, solve the challenge in the noVNC view until the real result page shows, click
+   **Done**.
+5. Expected: the run continues with that site and stores listings (check the status panel counts
+   and that listings from that source appear on the map).
+6. Repeat once the next day (profile cookie persistence): the site should be fetched without a new
+   challenge, or with one quick solve.
+7. Report back: did the solve work, did the listings parse (the parsers were built from captures,
+   so a real run is their first test), how long do cookies last.
+
+Then tick the last item of M8 in `docs/PLAN.md`.
+
+## 7. Release checks (what the final gate runs)
+
+```
+uv run ruff check . && uv run ruff format --check .
+uv run pytest
+uv run pytest -m e2e
+uv run python scripts/check_fixtures.py
+uv export --format requirements-txt --no-hashes > req.txt && uvx pip-audit -r req.txt   # then delete req.txt
+docker compose up -d --build && docker compose ps    # healthy
+```

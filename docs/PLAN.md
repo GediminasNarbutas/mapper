@@ -1,0 +1,176 @@
+# Mapper — Execution Plan (v1)
+
+> **Release candidate (M10, 2026-11-10).** All milestones M0-M10 are implemented on `feat/v1`; unit
+> (621), e2e (19) and fixture checks are green, `pip-audit` is clean, the container checks and a
+> clean end-to-end run in Docker passed. Not tagged `m10` yet (pending the final review gate).
+> **Open user actions:** (1) deploy on Unraid by hand following `docs/DEPLOYMENT.md` (webhook,
+> `PUBLIC_BASE_URL`, secrets files); (2) real CAPTCHA solve for aruodas.lt / skelbiu.lt and the
+> first live scrape of those parsers (M8 item, `docs/TESTING.md` section 6); (3) refine the search
+> polygon in the UI; (4) review, tag `m10` and merge `feat/v1` to master.
+
+Guidelines and conventions: `CLAUDE.md` + `.claude/rules/*.md`. This file covers **what** and **in which order**.
+Resume: follow "Resume procedure" in `.claude/rules/workflow.md`. Gate = commit + tag `mN` + push.
+
+## Goal
+A dockerized, LAN-only service that scrapes real estate **sale** listings (apartments, houses/cottages,
+land plots) from 9 Lithuanian sites once a day. It keeps listings inside an editable polygon (default: the
+Palanga–Kunigiškės–Šventoji coastal strip), stores them in SQLite with price history, and shows them on a
+Leaflet map with hover cards, filters, clustering, list view and a status panel. Alerts go to Discord.
+
+## Decisions log (confirmed with user, 2026-11-10)
+| Topic | Decision |
+|---|---|
+| Sources | domoplius.lt, pajuriobustai.lt, kurortont.lt, capital.lt, ntpulsas.lt, skelbiu.lt, rinka.lt, kampas.lt, aruodas.lt |
+| Listing types | Sale only: apartments, houses/cottages, land plots |
+| Anti-bot | Polite scraping + manual CAPTCHA solve via noVNC (behind app auth, on demand) |
+| Schedule | Daily (+ manual "Scrape now" button) |
+| Stack | Python 3.12 + FastAPI + Playwright + SQLite + vanilla JS/Leaflet |
+| History | Price history, removed-listing tracking, cross-site dedupe, local thumbnails |
+| Geocoding | Site coords → Nominatim (cached) → settlement centroid (flagged approx) |
+| Access | Port bound to LAN IP only + HTTP Basic auth |
+| Notifications | Discord webhook (same URL Unraid uses), triggers: new listing in polygon, price drop, CAPTCHA needed, run failure |
+| UI extras | Filters, marker clustering, list view, scrape status panel |
+| Default polygon | Drafted by Claude (below), refined by user in UI |
+| Models | Opus plan/review, Sonnet implement, Haiku chores |
+| Git | Branch `feat/v1`, commit + tag per milestone, push at each gate |
+| Tests | HTML fixtures (offline) + one live smoke test per source |
+| Deployment | `docker compose up -d --build` on Unraid (Compose Manager), data in `/mnt/user/appdata/mapper` |
+| Local dev | uv-managed Python 3.12 venv |
+| GateGuard | Kept enabled. Agents answer its fact prompts and retry |
+| Permissions | Project allowlist in `.claude/settings.json` + auto mode |
+
+## Default polygon seed (approximate — user refines in UI)
+Coastal strip from Nemirseta (south Palanga) to the Latvian border north of Šventoji, ~2 km inland,
+slight margin over the beach. GeoJSON `[lon, lat]`:
+```json
+{"type":"Polygon","coordinates":[[
+  [21.030,55.855],[21.036,55.920],[21.046,55.970],[21.056,56.020],[21.060,56.052],
+  [21.115,56.052],[21.108,56.020],[21.100,55.970],[21.092,55.920],[21.092,55.855],
+  [21.030,55.855]]]}
+```
+
+---
+
+## M0 — Prerequisites & preparation (HUMAN gate, before autonomous run)
+These need you. Claude verifies each one at the start of M1 and stops if any is missing.
+
+- [x] **Docker Desktop** (WSL2 backend): engine 29.9.2, Compose v5.6.1. Per-user install at `%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin` (in user PATH; sessions started before the install need that folder prepended)
+- [ ] Optional: `uv self update` (installed 0.5.9 is from Dec 2024; works, but newer is better)
+- [x] Python 3.12 available to uv
+- [x] Git remote reachable non-interactively (`git ls-remote origin` OK). `gh` CLI is **not** required.
+- [x] `.env` created (gitignored) with `APP_USER`, generated `APP_PASSWORD`, `LAN_BIND_IP=127.0.0.1`, `APP_PORT`. `DISCORD_WEBHOOK_URL` is empty: you fill it in before M5 (until then notifications are only logged)
+- [x] Unraid deployment is **manual, done by you**, following `docs/DEPLOYMENT.md` (M10). Claude doesn't need access to Unraid; Compose Manager readiness is checked by you at deploy time
+- [x] Acknowledged by user: they're responsible for complying with each site's terms of use; the scraper is rate-limited and personal-use only
+- [x] Run in auto mode from the repo root on branch `feat/v1`
+
+**Gate:** user confirms all of the above → Claude creates branch `feat/v1`, commits these planning files, and tags `m0`.
+
+## M1 — Skeleton, config, DB, security baseline
+- [x] `pyproject.toml` via `uv init` (Python 3.12 pinned), approved deps only, dev: pytest, ruff
+- [x] `.gitignore` (`.env`, `data/`, `.venv/`, `__pycache__/`, `*.db*`, `.pytest_cache/`, `.ruff_cache/`, `playwright-report/`), `.env.example`, `.dockerignore`
+- [x] `app/settings.py` (env-based, validates `APP_PASSWORD` length, paths under `DATA_DIR`)
+- [x] `app/db/connection.py` (WAL, foreign keys) + migration runner + `001_init.sql` (all tables from CLAUDE.md data model)
+- [x] `app/main.py` + `api/health.py`; Basic-auth dependency; private-IP middleware; security headers/CSP; same-origin check for mutating routes
+- [x] `docker/Dockerfile` (Playwright Python base, pinned; non-root; healthcheck), `docker-compose.yml` (LAN bind, volume, `shm_size`, `no-new-privileges`, `cap_drop`, PUID/PGID)
+- [x] Tests: settings validation, auth (401 without creds, 200 with), IP filter, migrations idempotent
+- **Acceptance:** `uv run pytest` green; `docker compose up -d --build` → `curl -u user:pass http://127.0.0.1:8080/health` → 200; without creds → 401
+- **Review:** `ecc:security-reviewer` (auth, headers, compose exposure)
+
+## M2 — Area polygon (storage, API, editable map)
+- [x] `seed/default_area.geojson` (polygon above); loaded on first start if `areas` is empty
+- [x] `core/geo.py`: polygon validation, point-in-polygon (ray casting), bbox
+- [x] `api/area.py`: `GET /api/area` (current default), `PUT /api/area` (validate → new version, set default), `GET /api/area/history`, `POST /api/area/revert/{id}`
+- [x] Vendor Leaflet, Leaflet-Geoman, Leaflet.markercluster into `app/web/static/vendor/` with `VERSIONS.md` (version + SHA-256)
+- [x] `index.html`, `js/map.js`, `js/area.js`: show polygon; edit mode (add/move/remove vertices, draw new, merge into a single polygon); Save → PUT; Cancel → reload
+- [x] Tests: geo unit tests, area API (validation errors, versioning, default switching)
+- **Acceptance:** edit polygon in browser → reload → edited polygon persists; after container restart, still the default
+- **Review:** `ecc:python-reviewer`; UI check with `ecc:browser-qa`
+
+## M3 — Scraping framework + first source end-to-end (domoplius.lt)
+- [x] `scraping/base.py`: `Source` protocol (`name`, `search_urls(area, types)`, `parse_list(html)`, `parse_detail(html)`), `RawListing` dataclass
+- [x] `scraping/browser.py`: persistent context per site, rate limiter with jitter, block detection (status codes, challenge markers, empty page)
+- [x] `scraping/geocode.py`: embedded coords → Nominatim (1 rps, cache) → centroid, precision flag
+- [x] `scraping/runner.py`: run all enabled sources sequentially; upsert; price_history; removed detection (2 successful runs); thumbnail download; polygon flag; `runs`/`run_sources` log
+- [x] `scheduler.py`: daily cron from `SCRAPE_CRON`; `POST /api/runs` "scrape now" (single-flight lock)
+- [x] `sources/domoplius.py` + fixtures + parser tests (TDD) + live smoke test
+- [x] `docs/adding-a-source.md` (the template every later source follows)
+- **Acceptance:** fixture tests green; one live run stores ≥1 domoplius listing inside the polygon with coords, price and thumbnail; re-run doesn't create duplicates
+- **Review:** `ecc:python-reviewer`, `ecc:code-reviewer`
+
+## M4 — Map UI: markers, hover, filters, clustering, list, status
+- [x] `api/listings.py`: `GET /api/listings` (in-polygon, filters: price min/max, type, area_m2 range, source, status new/price-dropped/removed), `GET /api/listings/{id}` with price history and dedupe group sources
+- [x] `js/map.js`: clustered markers, color by type, distinct style for approx location / price drop / new
+- [x] Hover tooltip: thumbnail, price, type, m²/ares, address; click → popup with link(s) to original listing(s) (opens new tab, `rel="noopener noreferrer"`)
+- [x] `js/filters.js`, `js/list.js` (sortable table, synced with map selection), `js/status.js` (last run, per-site result, blocked sites with solve link)
+- [x] "New since last visit" highlight (per-browser `localStorage` timestamp)
+- [x] `api/runs.py`: `GET /api/runs/latest`, `GET /api/runs`
+- **Acceptance:** with seeded test data (fixture-derived), hover shows card, link opens listing, filters and list stay in sync, scraped text is escaped (XSS fixture test)
+- **Review:** `ecc:code-reviewer`; UI check with `ecc:browser-qa`
+
+## M5 — Notifications + CAPTCHA manual-solve flow
+- [x] `core/notify.py`: Discord webhook POST (httpx), batching (digest if >5 new listings), triggers: new-in-polygon, price drop, captcha-needed, run failure; no-op with a log line if the URL is unset
+- [x] Container: Xvfb + x11vnc started on demand, bound to container localhost; no websockify, the app proxies WebSocket to VNC and serves the vendored noVNC 1.7.0 client
+- [x] `api/captcha.py`: `GET /captcha/{site}` page embedding noVNC; WebSocket proxy `/captcha/ws` — **must check Basic auth + LAN IP + Origin itself**: the M1 `@app.middleware("http")` does NOT run for WebSocket scope; `POST /captcha/{site}/done` → runner resumes; timeout → skip
+- [x] Runner integration: block → pause site, notify with link, continue other sites, resume on done
+- [x] From M1 security review: `Host` header allow-list (`ALLOWED_HOSTS` setting: LAN_BIND_IP, localhost, optional names) against DNS rebinding; per-IP failed-auth backoff; compose `read_only: true` + `tmpfs` for /tmp and Chromium paths
+- [x] Tests: notifier payloads (mock httpx), batching, captcha state machine
+- **Acceptance:** simulated block (test source returning a challenge page) → Discord message received → noVNC page reachable only with auth → "Done" resumes
+- **Review:** `ecc:security-reviewer` (WebSocket proxy, auth on WS upgrade)
+
+## M6 — Sources batch A: local agencies
+For each one: fixtures → parser tests → implementation → live smoke test → robots.txt note. Uses `docs/adding-a-source.md`.
+- [x] pajuriobustai.lt (Estatik HTML; robots: only /wp-admin/ disallowed; detail page adds the address; no coordinates exist)
+- [x] kurortont.lt (HTML cards, `/psl=N`; robots: no restrictions; sold cards skipped; no coordinates)
+- [x] capital.lt (Palanga landing paths per type, `?page=N`; robots allow; detail page gives coordinates; thumbnails on capitalcrm.lt)
+- [x] ntpulsas.lt (HTML cards, `/psl=N`; robots: /tmp/ and /admin/ only; no Palanga path exists, so the whole catalogue (~31 pages) is crawled and the polygon filter drops other towns)
+- **Acceptance:** all fixture tests green; each source ≥1 live listing stored (or documented blocker)
+- **Review:** `ecc:python-reviewer`
+
+## M7 — Sources batch B: classifieds
+- [x] skelbiu.lt: parser implemented in M8 from manually solved captures (see Blockers); production relies on the manual-solve flow when Cloudflare challenges
+- [x] rinka.lt (category path + site's own `cities[]=89` filter, `per_page=24`; robots: no restrictions; own next-page URL because the site's pagination links drop the city filter; detail page gives area/rooms/plot/street, no coordinates exist)
+- [x] kampas.lt (`/butai-palangoje`, `/namai-palangoje`, `/sodo-namai-palangoje`, `/sklypai-palangoje`, `?page=N`; robots forbid every other query string; detail page coordinates from the minified Nuxt state; thumbnails on i.kampas.lt)
+- **Acceptance / Review:** as M6
+
+## M8 — aruodas.lt (PerimeterX) and the skelbiu.lt parser (Cloudflare)
+- [x] aruodas.lt: fixtures (redacted, from a manually solved session) + parser + tests. robots: only `/blogas-skelbimas/`, `/dalintis-skelbimu/`, `/sklypai-mieste/`, `/sklypai-kaime/`, `/u/`, `/m/` disallowed; uses `/{butai,namai,sklypai}/palangoje/` + `/puslapis/N/`, no query strings. Cards incl. "more flats in the project" rows; structure-based (works in LT and EN); detail page gives coordinates (`daddr=(lat, lon)`)
+- [x] skelbiu.lt: fixtures + parser + tests. robots: only `category_id` and `cities=121` query params used (`keywords`, `orderBy`, `detailsSearch`, `mod=ajax`, `/ajax/` never); next URL rebuilt from the fixed pattern; no coordinates exist, so no detail fetch
+- [x] Block markers: PerimeterX (`access to this page has been denied`, `px-captcha-wrapper`); `g-recaptcha`/`h-captcha` now count only on small pages (aruodas detail pages embed a reCAPTCHA form)
+- [x] Live smoke tests (one headless load each, persistent profile): both got HTTP 403, so the runner records `blocked` and the manual-solve flow applies; the tests skip with that reason
+- [ ] Verify the manual-solve flow end to end on a real aruodas/skelbiu challenge in the running app (headed noVNC solve, then a scrape that stores listings). Needs the owner after deploying: procedure in `docs/TESTING.md` section 6
+- **Acceptance:** fixtures green; live listings stored, or a solved CAPTCHA followed by stored listings (open: needs the real manual solve)
+- **Review:** `ecc:code-reviewer`
+
+## M9 — Cross-site dedupe
+- [x] `core/dedupe.py` (rules in `.claude/rules/scraping.md`), run after each scrape; `group_id` assignment
+- [x] Map: one marker per group, popup lists all source links with their prices
+- [x] Tests: synthetic duplicate/non-duplicate pairs
+- **Acceptance:** same property on 2 sites → 1 marker, 2 links
+- **Review:** `ecc:python-reviewer`
+
+## M10 — Hardening, docs, release candidate
+- [x] Full `ecc:security-reviewer` pass over the M10 diff: GATE PASS, no CRITICAL/HIGH/MEDIUM; 2 LOW fixed (secrets-dir ownership in DEPLOYMENT.md, log hygiene); `uvx pip-audit`: done, no known vulnerabilities (2026-11-10, 40 locked requirements incl. dev)
+- [x] Docker verified (2026-11-10): uid 99:100, read-only rootfs (writes to /app, /etc fail), only `/app/data` and tmpfs `/tmp` writable, cap_drop ALL + no-new-privileges, healthcheck `healthy`, image 3.86 GB on disk (1.12 GB compressed; Playwright base is ~3.6 GB), `docker history --no-trunc` and image env contain no secrets, no tests/docs/.git/.env in the image
+- [x] From M1 security review: explicit LAN network list; `data/browser` 0700 re-applied at every start + process umask 077 (Unraid share implications in DEPLOYMENT.md); base images pinned by digest
+- [x] From M5 security review: verified that `os.environ.pop` does NOT change `/proc/<pid>/environ` (it still shows the start environment), so `APP_PASSWORD_FILE` / `DISCORD_WEBHOOK_URL_FILE` were added (0 hits in `/proc/1/environ` with the file variant, login works) and the plain variables are popped from `os.environ` as well. Chromium sandbox evaluated, not enabled: default seccomp blocks `unshare -U`; works only with `seccomp=unconfined`/custom profile (see DEPLOYMENT.md security notes)
+- [x] Logging: stdlib logging configured at startup (`LOG_LEVEL`, stdout + rotating `data/logs/mapper.log`, httpx/httpcore at WARNING); test that no secret reaches the logs
+- [x] Small fixes: aruodas ad-link host check and pagination by link target; flaky test fixed (`test_ws_token_is_single_use`, see commit 7d1b578); uvicorn double app lookup fixed (found during the Docker run)
+- [x] `docs/DEPLOYMENT.md`: Windows dev (uv + Docker Desktop), manual Unraid deployment step by step, secrets-file variant, update, backup/restore, troubleshooting, security notes
+- [x] `docs/TESTING.md`: unit/fixture tests, e2e, live smoke tests, manual UI checklist, CAPTCHA flow test, Discord test
+- [x] `README.md`: overview, screenshot (`docs/img/map.jpg`), quickstart, architecture sketch, sources table
+- [x] Full end-to-end in Docker (temp data dir, port 8081): login/health, polygon, scrape `domoplius,kampas,capital` (60/55/61 found, 130 in polygon, 20 listings merged into cross-site groups), notification attempt logged (`notify_skipped`), polygon PUT shrinks the list 130 -> 34, revert restores it; simulated headed CAPTCHA block resolved with Done
+- **Acceptance:** all tests green; e2e checklist passes in the container; docs reviewed
+- **Review:** `ecc:code-reviewer` + `ecc:security-reviewer`; final tag `m10` → user merges `feat/v1` to master
+
+---
+
+## Blockers
+- **skelbiu.lt (M7), Cloudflare challenge.** robots.txt allows category pages (only `/ajax/`, `/select/`, and `?keywords=`, `?orderBy=`, `?detailsSearch=` style queries are disallowed), but a first real browser load of `https://www.skelbiu.lt/skelbimai/nekilnojamas-turtas/butai/` (BrowserFetcher, 2026-11-10) returned HTTP 403 with `Cf-Mitigated: challenge`; a plain curl got the same 403 while the home page returned 200. Nothing was worked around. **Update (M8): parser implemented**, from pages the user captured after solving the challenge manually in the persistent profile (`category_id` + `cities=121` listing pages); a headless load through that profile was still HTTP 403 on 2026-11-10, so production relies on the manual-solve flow (`/captcha/skelbiu`) whenever Cloudflare challenges. Cloudflare rules may change.
+- _No other blockers open._ (Resolved 2026-11-10: Docker Desktop installed; `.env` created.)
+- Pending user input: `DISCORD_WEBHOOK_URL`, `PUBLIC_BASE_URL`, `ALLOWED_HOSTS` in `.env` before deploying M5 (notifications are only logged until the webhook is set).
+
+## Post-release features
+- [x] Ignore price-change alerts per property group: migration `004_price_alerts_ignored.sql`, `PUT /api/listings/{id}/price-alerts`, `ignored`/`not_ignored` Show filters, runner skips price-drop notifications for ignored groups (new-listing alerts unaffected), popup button + list-row bell + muted style; unit + e2e tests green (2026-11-10). Live Discord check of the suppression still belongs in the manual checklist.
+
+## Out of scope for v1 (candidates for v2)
+Rentals; Telegram/email notifications; GHCR images; multi-polygon search areas; mobile layout polish.
