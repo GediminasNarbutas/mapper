@@ -4,11 +4,33 @@
 - Schedule: **one run per day** (configurable `SCRAPE_CRON`, default `0 4 * * *` Europe/Vilnius).
 - Per-site rate limit: min 3 s + random 0–3 s jitter between page loads; max 1 concurrent page per site.
 - Sites run sequentially within a run. Never parallelize requests to one site.
-- Stop paginating once listings fall outside the polygon's bounding box or a page has no new IDs.
+- Stop paginating once a page has no new IDs. A bounding-box stop (listings outside the polygon)
+  is NOT implemented: no source's list pages carry coordinates and sorting by distance is
+  disallowed or unavailable, so it could cut a crawl short wrongly.
+- Page cap: `SCRAPE_MAX_PAGES` per start URL, overridable per region with
+  `SCRAPE_MAX_PAGES_<REGION>`. A job that hit the cap is incomplete and NEVER registers misses
+  or removals. Big-city removal tracking therefore needs a cap high enough to reach the end of
+  the results; the price is more page loads (3-6 s each) and more load on the site.
 - Prefer site search/filter URLs scoped to Palanga municipality + listing type, so fewer pages are fetched.
 - Read `robots.txt` once per site during implementation. Note the result in the source module docstring.
   If a needed path is disallowed, stop and flag it in PLAN.md as a blocker. Don't silently ignore it.
 - Identify honestly: regular Chromium user agent from Playwright, no UA rotation, no proxy rotation.
+
+## Regions
+- The daily run scrapes every ACTIVE region (a region activates the first time it is selected;
+  Palanga is active by default; each has a "Scrape daily" switch; at least one stays active).
+  Jobs are (source, region) pairs, sequential, with the same per-site rate limits. A
+  region-agnostic source (no city filter, e.g. ntpulsas) is crawled ONCE per run, not per region.
+- `Source.search_urls(types, region)` returns `[]` for regions the source does not cover. Verify
+  a new city pattern with at most one live page load per site; derive the rest from the site's own
+  links; never load bot-protected sites (aruodas, skelbiu) headless to check slugs or ids.
+- Removal ("not seen in 2 successful runs") is judged per (source, region): rows of a region that
+  was not scraped (inactive, or not covered by that run) are never touched. A region-agnostic
+  crawl judges all rows of its source.
+- A listing's region is the region whose search found it; for region-agnostic crawls the places in
+  its address decide, else the nearest region centre within 25 km, else NULL (stored, never
+  shown). `in_polygon` is judged against that region's own current polygon.
+- Dedupe groups only listings of the same region. Discord messages carry a `[Region]` tag.
 
 ## Anti-bot handling — "polite + manual solve"
 1. Use a **persistent Playwright context per site** (`data/browser/<site>/`) so cookies and solved

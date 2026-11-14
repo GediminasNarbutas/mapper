@@ -8,6 +8,10 @@ region landing pages in the path, which is all we need (no query strings besides
     /namai-palangoje        houses and cottages
     /sodo-namai-palangoje   garden houses (one or two ads; a separate category on the site)
     /sklypai-palangoje      land
+Other regions use their locative slug (`CITY_SLUGS`): kaune, vilniuje, klaipedoje, siauliuose,
+panevezyje, neringoje. The slugs were read from the links on a live Kaunas page (2026-11-10); the
+Kaunas apartments page itself was loaded and parsed. House/land pages of the other cities are
+derived from the same pattern.
 `/sodybos-palangoje` (homesteads) exists but was empty at the time of writing and is not requested.
 "Palangoje" covers Palanga, Šventoji, Monciškės, Kunigiškės and Vanagupė (the card says which).
 Pagination: `?page=N`, 18 ads per page; the "next" button stays on the last page but is `disabled`
@@ -37,15 +41,33 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from app.core.regions import REGIONS, in_any_box
 from app.core.urls import is_https_on_domain
 from app.scraping.base import ListingType, RawListing
 
 DOMAIN = "kampas.lt"
 BASE = f"https://www.{DOMAIN}"
-SEARCH_PATHS: dict[ListingType, tuple[str, ...]] = {
-    "apartment": ("/butai-palangoje",),
-    "house": ("/namai-palangoje", "/sodo-namai-palangoje"),
-    "land": ("/sklypai-palangoje",),
+# Category path prefixes; the region's locative slug is appended ("/butai-" + "kaune").
+CATEGORY_PREFIXES: dict[ListingType, tuple[str, ...]] = {
+    "apartment": ("/butai-",),
+    "house": ("/namai-", "/sodo-namai-"),
+    "land": ("/sklypai-",),
+}
+# Locative slugs: Kaunas page links on 2026-11-10 list /butai-kaune, -vilniuje, -klaipedoje,
+# -siauliuose, -panevezyje, -neringoje (and -palangoje from v1). Houses/land use the same slugs.
+CITY_SLUGS: dict[str, str] = {
+    "palanga": "palangoje",
+    "neringa": "neringoje",
+    "vilnius": "vilniuje",
+    "kaunas": "kaune",
+    "klaipeda": "klaipedoje",
+    "siauliai": "siauliuose",
+    "panevezys": "panevezyje",
+}
+SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
+    (region, kind): tuple(prefix + slug for prefix in prefixes)
+    for region, slug in CITY_SLUGS.items()
+    for kind, prefixes in CATEGORY_PREFIXES.items()
 }
 
 _ID = re.compile(r"^listing-card-(\d+)$")
@@ -56,30 +78,28 @@ _ARES = re.compile(rf"^{_NUMBER} a$")  # "10 a" is a plot; "2 a." (with a dot) i
 _HECTARES = re.compile(rf"^{_NUMBER} ha$")
 _NUXT_PARAMS = re.compile(r"window\.__NUXT__=\(function\(([^)]*)\)\{")
 _COORDS = re.compile(r"coordinates:\{lng:([^,}]+),lat:([^,}]+)\}")
-# Palanga area box (incl. Šventoji and Būtingė): anything outside is wrong or swapped, so the
-# geocoder fallback is used instead.
-_LAT_RANGE, _LON_RANGE = (55.80, 56.10), (20.95, 21.25)
 
 
-def _kind_of(page_url: str) -> ListingType:
+def _kind_of(page_url: str) -> tuple[ListingType, str]:
+    """(type, region key) of one of our own category URLs."""
     path = urlsplit(page_url).path.rstrip("/")
-    for kind, paths in SEARCH_PATHS.items():
+    for (region, kind), paths in SEARCH_PATHS.items():
         if path in paths:
-            return kind
+            return kind, region
     raise ValueError(f"not a kampas.lt category url: {page_url[:200]}")
 
 
-def _address(place: str) -> str | None:
+def _address(place: str, town: str = "Palanga") -> str | None:
     """'Šventoji, Mokyklos g.' -> 'Mokyklos g., Šventoji, Palanga' (street first, as geocoders
-    like it, with Palanga as the town they know). The card lists the settlement, then the street."""
+    like it, with the region's town appended). The card lists the settlement, then the street."""
     parts = [p.strip() for p in place.split(",") if p.strip()]
     if not parts:
         return None
     settlement, street = parts[0], ", ".join(parts[1:])
-    return ", ".join(dict.fromkeys(p for p in (street, settlement, "Palanga") if p))
+    return ", ".join(dict.fromkeys(p for p in (street, settlement, town) if p))
 
 
-def _to_listing(card: Tag, kind: ListingType, page_url: str) -> RawListing | None:
+def _to_listing(card: Tag, kind: ListingType, page_url: str, town: str) -> RawListing | None:
     match = _ID.match(str(card.get("data-testid", "")))
     link = card.select_one("a.card-link[href]")
     if not match or link is None:
@@ -116,7 +136,7 @@ def _to_listing(card: Tag, kind: ListingType, page_url: str) -> RawListing | Non
         area_m2=area,
         plot_ares=plot,
         rooms=rooms,
-        address=_address(place),
+        address=_address(place, town),
         thumbnail_url=thumb if is_https_on_domain(thumb, DOMAIN) else None,
     )
 
@@ -207,7 +227,7 @@ def _nuxt_coordinates(html: str) -> tuple[float, float] | None:
     lon, lat = _resolve(coords.group(1), env), _resolve(coords.group(2), env)
     if lat is None or lon is None:
         return None
-    if not (_LAT_RANGE[0] <= lat <= _LAT_RANGE[1] and _LON_RANGE[0] <= lon <= _LON_RANGE[1]):
+    if not in_any_box(lat, lon):  # outside every region: wrong or swapped, geocode instead
         return None
     return lat, lon
 
@@ -228,20 +248,26 @@ def _checked_next(candidate: str, page_url: str) -> str | None:
 class Kampas:
     name = "kampas"
     domain = DOMAIN
+    regions = frozenset(CITY_SLUGS)
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
-        return [BASE + path for t in types for path in SEARCH_PATHS.get(t, ())]
+    def search_urls(
+        self, types: tuple[ListingType, ...], region: str | None = "palanga"
+    ) -> list[str]:
+        return [BASE + path for t in types for path in SEARCH_PATHS.get((region or "", t), ())]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
         main = soup.select_one(".k-classifieds-list-main")
         if main is None:
             raise ValueError("kampas.lt page has no results list (markup changed)")
-        kind = _kind_of(page_url)
+        kind, region = _kind_of(page_url)
+        town = REGIONS[region].town
         listings: dict[str, RawListing] = {}
         cards = main.select(':scope > [data-testid^="listing-card-"]')
         for card in cards:
-            if (parsed := _to_listing(card, kind, page_url)) and parsed.source_id not in listings:
+            if (
+                parsed := _to_listing(card, kind, page_url, town)
+            ) and parsed.source_id not in listings:
                 listings[parsed.source_id] = parsed
         nxt = soup.select_one('a[data-testid="search-pagination-next"]')
         next_url = None

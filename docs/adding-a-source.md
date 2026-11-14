@@ -70,8 +70,34 @@ geocoding, upsert, price history, removal detection, thumbnails). The reference 
    the listings in the DB. Run it twice to confirm there are no duplicates. Note the robots.txt
    outcome in the PLAN.
 
+## Region support (every source is searched once per active region)
+
+The app monitors several city regions (`app/core/regions.py`: palanga, neringa, vilnius, kaunas,
+klaipeda, siauliai, panevezys). A source declares what it can search and returns URLs per region:
+
+- `regions: frozenset[str]` lists the region keys the source covers (`frozenset(CITY_SLUGS)`).
+- `search_urls(types, region)` returns the first results page per type for THAT region, or `[]`
+  for a region it does not cover. Build the URL from a per-region table (`CITY_SLUGS`,
+  `CITY_IDS`, ...), never from page data, and use only the query parameters robots.txt allows.
+  Golden-URL tests per region belong in `tests/sources/test_region_support.py`.
+- Parsers must not hard-code "Palanga": the address suffix is the region's town
+  (`REGIONS[region].town`), where the region comes from the page URL (`_kind_of(page_url)` returns
+  `(type, region)`) or, in `parse_detail`, from `listing.region` (the runner sets it before the
+  detail fetch). Validate next-page links against the SAME region (a link into another city must
+  end pagination), and keep coordinate sanity checks region-neutral (`in_any_box`).
+- A site without a city filter (ntpulsas) sets `region_agnostic = True`: it is crawled once per
+  run (`search_urls(types, None)`), and the runner assigns each listing's region from its address
+  (`region_of_text`), else the nearest region centre within 25 km, else none.
+- Verifying a pattern: at most ONE live page load per site for ONE new city (Kaunas works well),
+  then derive the other cities from the site's own links/markup on that page. Sites that block
+  headless loads (aruodas, skelbiu) are not loaded: derive from known patterns, say so in the
+  module docstring, and list the slugs as unverified in the PLAN. skelbiu's numeric `cities` ids
+  cannot be fetched (`/ajax/` is disallowed): the user reads them from the site's filter.
+- Fixtures for the new city: trim to a few cards, redact, run `scripts/check_fixtures.py`.
+
 ## Contract the runner relies on
 
+- Never set `RawListing.region` in a parser: the runner owns it.
 - `RawListing.source` must equal `Source.name`; `source_id` must be stable across runs (the
   site's own listing id), because (source, source_id) is the unique key.
 - `url` must be an `https://` URL on `Source.domain` (the UI only links such URLs, the runner only
@@ -176,18 +202,24 @@ from app.scraping.base import ListingType, RawListing
 
 BASE = "https://mysite.lt"
 SEARCH_PATHS: dict[ListingType, str] = {
-    "apartment": "/butai/pardavimas/palanga",
-    "house": "/namai/pardavimas/palanga",
-    "land": "/sklypai/pardavimas/palanga",
+    "apartment": "/butai/pardavimas/{city}",
+    "house": "/namai/pardavimas/{city}",
+    "land": "/sklypai/pardavimas/{city}",
 }
+CITY_SLUGS = {"palanga": "palanga", "kaunas": "kaunas"}  # region key -> the site's slug
 
 
 class MySite:
     name = "mysite"  # DB value and SOURCES= setting; lowercase [a-z0-9_-]
     domain = "mysite.lt"
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
-        return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
+    regions = frozenset(CITY_SLUGS)  # region keys this source can search
+
+    def search_urls(self, types: tuple[ListingType, ...], region: str | None) -> list[str]:
+        slug = CITY_SLUGS.get(region or "")
+        if slug is None:
+            return []  # a region the site does not cover
+        return [BASE + SEARCH_PATHS[t].format(city=slug) for t in types if t in SEARCH_PATHS]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")

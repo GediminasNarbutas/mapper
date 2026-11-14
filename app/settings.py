@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from app.core.regions import REGION_KEYS
+
 MIN_PASSWORD_LENGTH = 12
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 # Secrets that may come from a file (NAME_FILE) instead of the environment, see read_secret.
@@ -82,6 +84,9 @@ class Settings:
     # Politeness caps per source and run. A first run on a big site converges over a few days
     # instead of hammering it: detail pages are only fetched for listings without exact coords.
     scrape_max_pages: int = 20
+    # Optional per-region override of scrape_max_pages: (region key, pages). A big city needs a
+    # higher cap to be crawled to its end, which is what makes removal tracking possible.
+    scrape_max_pages_regions: tuple[tuple[str, int], ...] = ()
     scrape_max_details: int = 100
     captcha_timeout_min: int = 30
     # M5: manual CAPTCHA solving (headed browser + on-demand virtual display).
@@ -101,6 +106,10 @@ class Settings:
     # blocked source without any browser, "headed" also opens a real headed browser.
     # Never settable through the HTTP API.
     test_fake_block: str = ""
+
+    def max_pages_for(self, region: str | None) -> int:
+        """Result-page cap per start URL for a (source, region) job."""
+        return dict(self.scrape_max_pages_regions).get(region or "", self.scrape_max_pages)
 
     @property
     def db_path(self) -> Path:
@@ -183,6 +192,15 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         raw = environ.get(name, "").strip().lower()
         return default if not raw else raw not in ("0", "false", "no", "off")
 
+    region_caps: list[tuple[str, int]] = []
+    for key in REGION_KEYS:
+        name = f"SCRAPE_MAX_PAGES_{key.upper()}"
+        if environ.get(name, "").strip():
+            pages = int_setting(name, 0)
+            if pages < 1:
+                raise SettingsError(f"{name} must be a positive integer")
+            region_caps.append((key, pages))
+
     app_port = environ.get("APP_PORT", "8080").strip() or "8080"
     public_base_url = environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
     if not public_base_url:
@@ -213,6 +231,7 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         not in ("0", "false", "no", "off"),
         log_level=log_level,
         scrape_max_pages=int_setting("SCRAPE_MAX_PAGES", 20),
+        scrape_max_pages_regions=tuple(region_caps),
         scrape_max_details=int_setting("SCRAPE_MAX_DETAILS", 100),
         captcha_timeout_min=captcha_timeout,
         captcha_solve_enabled=bool_setting("CAPTCHA_SOLVE_ENABLED", True),

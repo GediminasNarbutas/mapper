@@ -13,6 +13,16 @@
 </head>
 <body>
   <div id="toolbar">
+    <div id="region-picker">
+      <label for="region">Region</label>
+      <select id="region" aria-label="Region to monitor"></select>
+      <label class="switch" for="region-active" title="Include this region in the daily scrape">
+        <input id="region-active" type="checkbox" role="switch" disabled>
+        <span class="switch-track" aria-hidden="true"></span>
+        <span class="switch-text">Scrape daily</span>
+      </label>
+    </div>
+    <span class="separator"></span>
     <strong>Search area</strong>
     <button id="btn-edit" type="button">Edit area</button>
     <button id="btn-draw" type="button" hidden>Draw new</button>
@@ -30,9 +40,17 @@
     <button id="btn-panel" type="button" aria-expanded="true" aria-controls="side">Hide panel</button>
   </div>
   <div id="status" role="status" aria-live="polite"></div>
+  <div id="region-hint" role="status" hidden>
+    <span id="region-hint-text"></span>
+    <button id="region-hint-scrape" type="button">Scrape now</button>
+    <button id="region-hint-close" type="button" aria-label="Dismiss">Dismiss</button>
+  </div>
   <div id="captcha-banner" role="alert" hidden></div>
   <div id="main">
     <div id="map"></div>
+    <div id="side-resizer" role="separator" aria-orientation="vertical" aria-label="Resize side panel"
+         aria-controls="side" aria-valuemin="280" aria-valuemax="1000" aria-valuenow="520" tabindex="0"
+         title="Drag to resize the panel (arrow keys, Home/End, double-click to reset)"></div>
     <aside id="side">
       <section id="run-panel">
         <h2>Scraping</h2>
@@ -120,11 +138,13 @@
   <script src="/static/js/format.js"></script>
   <script src="/static/js/visit.js"></script>
   <script src="/static/js/alerts.js"></script>
+  <script src="/static/js/region.js"></script>
   <script src="/static/js/map.js"></script>
   <script src="/static/js/area.js"></script>
   <script src="/static/js/list.js"></script>
   <script src="/static/js/status.js"></script>
   <script src="/static/js/filters.js"></script>
+  <script src="/static/js/resize.js"></script>
   <script src="/static/js/panel.js"></script>
 </body>
 </html>

@@ -116,3 +116,15 @@ def test_browser_dir_is_private_even_if_it_existed_with_looser_mode(tmp_path: Pa
     s.browser_dir.mkdir(parents=True, mode=0o755)
     s.ensure_dirs()
     assert s.browser_dir.stat().st_mode & 0o777 == 0o700
+
+
+def test_per_region_page_caps_are_parsed_from_the_environment() -> None:
+    s = load_settings({**GOOD, "SCRAPE_MAX_PAGES": "7", "SCRAPE_MAX_PAGES_VILNIUS": "60"})
+    assert s.max_pages_for("vilnius") == 60
+    assert s.max_pages_for("kaunas") == 7 and s.max_pages_for(None) == 7
+
+
+@pytest.mark.parametrize("bad", ["x", "0", "-3"])
+def test_per_region_page_cap_must_be_a_positive_integer(bad: str) -> None:
+    with pytest.raises(SettingsError, match="SCRAPE_MAX_PAGES_VILNIUS"):
+        load_settings({**GOOD, "SCRAPE_MAX_PAGES_VILNIUS": bad})

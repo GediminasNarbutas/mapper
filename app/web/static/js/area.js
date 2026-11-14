@@ -11,9 +11,15 @@
     help: document.getElementById("help"),
     status: document.getElementById("status"),
   };
-  const POLYGON_STYLE = { color: "#2563eb", weight: 3 };
+  const POLYGON_STYLE = { color: "#0a84ff", weight: 3, fillColor: "#0a84ff", fillOpacity: 0.12 };
 
   let polygon = null; // the single Leaflet polygon currently on the map
+
+  // Every area request names the region on screen (the server also remembers it, but the URL
+  // may have chosen another one).
+  function regionQuery() {
+    return "?region=" + encodeURIComponent(window.mapperRegion.current);
+  }
 
   function say(message, kind) {
     // textContent (not innerHTML): messages can contain text that came from the server.
@@ -76,6 +82,7 @@
     el.help.hidden = !on;
     el.revert.disabled = on;
     el.history.disabled = on;
+    document.dispatchEvent(new CustomEvent("mapper:editing", { detail: { on: on } }));
     map.pm.disableDraw();
     if (on) {
       // allowSelfIntersection: the server does not check it either; don't block the user mid-edit.
@@ -86,7 +93,7 @@
   }
 
   async function loadHistory() {
-    const items = await api("GET", "/api/area/history");
+    const items = await api("GET", "/api/area/history" + regionQuery());
     el.history.replaceChildren();
     for (const item of items) {
       const option = document.createElement("option");
@@ -106,7 +113,7 @@
   }
 
   async function refresh(fit) {
-    const area = await api("GET", "/api/area");
+    const area = await api("GET", "/api/area" + regionQuery());
     showPolygon(area.geojson, fit);
     await loadHistory();
   }
@@ -136,7 +143,7 @@
 
   el.save.addEventListener("click", async () => {
     try {
-      const saved = await api("PUT", "/api/area", polygonToGeometry());
+      const saved = await api("PUT", "/api/area" + regionQuery(), polygonToGeometry());
       showPolygon(saved.geojson, false);
       setEditing(false);
       await loadHistory();
@@ -150,7 +157,7 @@
 
   el.cancel.addEventListener("click", async () => {
     try {
-      const area = await api("GET", "/api/area");
+      const area = await api("GET", "/api/area" + regionQuery());
       showPolygon(area.geojson, false);
       setEditing(false);
       say("Changes discarded.");
@@ -163,7 +170,10 @@
     const id = el.history.value;
     if (!id) return;
     try {
-      const saved = await api("POST", "/api/area/revert/" + encodeURIComponent(id));
+      const saved = await api(
+        "POST",
+        "/api/area/revert/" + encodeURIComponent(id) + regionQuery()
+      );
       showPolygon(saved.geojson, true);
       await loadHistory();
       listingsChanged();
@@ -173,5 +183,17 @@
     }
   });
 
-  refresh(true).catch((e) => say(e.message, "error"));
+  // Another region was picked: show its area, fly the map there and load its history.
+  document.addEventListener("mapper:region-changed", async (event) => {
+    try {
+      showPolygon(event.detail.area.geojson, false);
+      map.flyToBounds(polygon.getBounds().pad(0.1));
+      say("");
+      await loadHistory();
+    } catch (e) {
+      say(e.message, "error");
+    }
+  });
+
+  window.mapperRegion.ready.then(() => refresh(true)).catch((e) => say(e.message, "error"));
 })();

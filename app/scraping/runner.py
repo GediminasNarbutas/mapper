@@ -24,6 +24,7 @@ import httpx
 from app.core.dedupe import link_strength
 from app.core.geo import Ring, point_in_polygon, validate_polygon
 from app.core.notify import Notifier
+from app.core.regions import REGIONS, geocode_box, nearest_region, region_of_text
 from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.db.connection import connect, migrate
@@ -72,6 +73,7 @@ class ListingEvent:
     title: str
     type: str
     price: int | None
+    region: str | None = None
     old_price: int | None = None  # set for price drops
     also_on: list[str] = field(default_factory=list)  # newer duplicates on other sites
     possibly_same_as: list[str] = field(default_factory=list)  # older, only weakly linked
@@ -80,6 +82,7 @@ class ListingEvent:
 @dataclass
 class SourceResult:
     name: str
+    region: str | None = None  # None: region-agnostic source (one national crawl)
     status: str = "ok"  # ok / blocked / failed
     found: int = 0
     new: int = 0
@@ -87,6 +90,7 @@ class SourceResult:
     price_changed: int = 0
     removed: int = 0
     error: str | None = None
+    complete: bool = False  # every start URL was crawled to its end (removals were judged)
 
 
 @dataclass
@@ -107,8 +111,9 @@ def is_running() -> bool:
     return _run_lock.locked()
 
 
-def start_background(settings: Settings, trigger: str) -> bool:
-    """Start a run in a new worker thread. False if one is already running (single flight)."""
+def start_background(settings: Settings, trigger: str, regions: list[str] | None = None) -> bool:
+    """Start a run in a new worker thread. False if one is already running (single flight).
+    `regions` restricts the run to those regions (default: every active region)."""
     if not _run_lock.acquire(blocking=False):
         return False
 
@@ -118,7 +123,7 @@ def start_background(settings: Settings, trigger: str) -> bool:
         from app.scraping.sources import enabled_sources
 
         try:
-            run_scrape(settings, enabled_sources(settings), trigger)
+            run_scrape(settings, enabled_sources(settings), trigger, regions=regions)
         except Exception:
             logger.exception("scrape run crashed")
         finally:
@@ -187,9 +192,24 @@ class _Context:
     fetcher: Any
     geocoder: Any
     http: httpx.Client
-    ring: Ring | None
     result: RunResult
+    active: set[str] = field(default_factory=set)  # regions whose events may notify
+    region: str | None = None  # region of the (source, region) job being scraped
     details_used: int = 0  # detail pages fetched so far for the current source
+    _rings: dict[str, Ring | None] = field(default_factory=dict)
+
+    def ring_for(self, region: str | None) -> Ring | None:
+        """The region's current search polygon (created from its seed on first use), cached for
+        the run."""
+        if region is None:
+            return None
+        if region not in self._rings:
+            repo.ensure_seed_area(self.conn, region)
+            area = repo.get_default_area(self.conn, region)
+            self._rings[region] = (
+                validate_polygon(json.loads(area["geojson"])) if area is not None else None
+            )
+        return self._rings[region]
 
 
 def _group_and_filter_events(conn: Any, result: RunResult) -> None:
@@ -248,6 +268,22 @@ def _detail_due(existing: Any) -> bool:
     return datetime.now(UTC) - when >= DETAIL_REFETCH_AFTER
 
 
+def _region_to_keep(existing: Any, region: str | None) -> str | None:
+    """Two region searches can both list a place near their border. A row whose exact coordinates
+    lie inside its current region's box keeps that region instead of flipping to whichever
+    search saw it last. Returns the region to keep, or None to take the new one."""
+    if existing is None or region is None:
+        return None
+    current = existing["region"]
+    if current is None or current == region or current not in REGIONS:
+        return None
+    if existing["geo_precision"] != "exact" or existing["lat"] is None or existing["lon"] is None:
+        return None
+    lat_min, lat_max, lon_min, lon_max = geocode_box(current)
+    inside = lat_min <= existing["lat"] <= lat_max and lon_min <= existing["lon"] <= lon_max
+    return current if inside else None
+
+
 def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: SourceResult) -> None:
     existing = repo.get_listing(ctx.conn, raw.source, raw.source_id)
     detail_fetched_at = existing["detail_fetched_at"] if existing is not None else None
@@ -258,6 +294,10 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
             attr = "price_eur" if key == "price" else key
             if getattr(raw, attr) is None and existing[key] is not None:
                 setattr(raw, attr, existing[key])
+
+    # Region: the search that found the listing; for the region-agnostic crawl, the places its
+    # address names. Set before the detail page/geocoder run: both use it (town name, geo box).
+    raw.region = ctx.region or region_of_text(raw.address, raw.title)
 
     if raw.lat is None and existing is not None and existing["geo_precision"] == "exact":
         raw.lat, raw.lon = existing["lat"], existing["lon"]  # coordinates never change; reuse
@@ -270,6 +310,20 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         raw = _with_detail(ctx, source, raw)
         detail_fetched_at = repo.now()  # also after a plain failure: retry in a week, not daily
 
+    if ctx.region is None:  # the detail page may have brought a better address
+        raw.region = region_of_text(raw.address, raw.title)
+    kept = _region_to_keep(existing, raw.region)
+    if kept is not None:
+        logger.info(
+            "event=region_kept source=%s id=%s kept=%s seen_in=%s",
+            raw.source,
+            raw.source_id,
+            kept,
+            raw.region,
+        )
+        raw.region = kept
+    region = raw.region
+
     geo = ctx.geocoder.resolve(raw)
     if geo is not None:
         lat, lon, precision = geo
@@ -277,9 +331,12 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         lat, lon, precision = existing["lat"], existing["lon"], existing["geo_precision"]
     else:
         lat = lon = precision = None
+    if region is None and lat is not None and lon is not None:
+        region = nearest_region(lat, lon)  # last resort: closest region centre within 25 km
+    ring = ctx.ring_for(region)
     in_polygon = None
-    if lat is not None and lon is not None and ctx.ring is not None:
-        in_polygon = int(point_in_polygon(lon, lat, ctx.ring))
+    if lat is not None and lon is not None and ring is not None:
+        in_polygon = int(point_in_polygon(lon, lat, ring))
 
     thumbnail = existing["thumbnail_path"] if existing is not None else None
     if thumbnail is not None and not (ctx.settings.thumbnails_dir / thumbnail).is_file():
@@ -311,13 +368,17 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         "thumbnail_path": thumbnail,
         "in_polygon": in_polygon,
         "detail_fetched_at": detail_fetched_at,
+        "region": region,
     }
-    event = ListingEvent(0, raw.source, raw.source_id, raw.url, raw.title, raw.type, raw.price_eur)
+    event = ListingEvent(
+        0, raw.source, raw.source_id, raw.url, raw.title, raw.type, raw.price_eur, region=region
+    )
+    notify = in_polygon == 1 and region in ctx.active  # listings of inactive regions stay quiet
 
     if existing is None:
         event.listing_id = repo.insert_listing(ctx.conn, values)
         res.new += 1
-        if in_polygon == 1:
+        if notify:
             ctx.result.new_in_polygon.append(event)
         return
 
@@ -331,7 +392,7 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         res.updated += 1
     if price_differs and old_price is not None:
         res.price_changed += 1
-        if values["price"] < old_price and in_polygon == 1:
+        if values["price"] < old_price and notify:
             event.old_price = old_price
             ctx.result.price_drops.append(event)
 
@@ -359,11 +420,11 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
     complete = True  # False when we stopped early; then "not seen" proves nothing
     ctx.details_used = 0
 
-    for start_url in source.search_urls(LISTING_TYPES):
+    for start_url in source.search_urls(LISTING_TYPES, ctx.region):
         url: str | None = start_url
         pages = 0
         while url:
-            if pages >= ctx.settings.scrape_max_pages:
+            if pages >= ctx.settings.max_pages_for(ctx.region):
                 logger.warning("page cap reached source=%s url=%s", source.name, start_url)
                 complete = False
                 break
@@ -393,8 +454,11 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
         # A Palanga search normally has results; none at all smells like a soft block
         # (empty shell page, changed markup). Do not count anything as removed.
         raise SiteBlocked("no listings found on any results page")
+    res.complete = complete
     if complete:
-        res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT)
+        # Scoped to this job's region (None = the whole national crawl): listings of a region
+        # that was not searched, e.g. an inactive one, are never judged by this run.
+        res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT, ctx.region)
 
 
 def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | None:
@@ -405,7 +469,7 @@ def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | N
         _scrape_source(ctx, source, res)
     except SiteBlocked as exc:
         res.status, res.error = "blocked", exc.reason[:ERROR_MAX_CHARS]
-        blocked_url = exc.url or source.search_urls(LISTING_TYPES)[0]
+        blocked_url = exc.url or source.search_urls(LISTING_TYPES, ctx.region)[0]
         logger.warning("source blocked source=%s reason=%s", source.name, exc.reason)
     except Exception as exc:  # noqa: BLE001 - isolate failures between sources
         res.status, res.error = "failed", _short_error(exc)
@@ -431,13 +495,25 @@ def _record_source(ctx: _Context, run_source_id: int, res: SourceResult) -> None
     )  # fmt: skip
 
 
+@dataclass
+class _Parked:
+    """A source that got blocked in this run, with every (region) job of it that is waiting."""
+
+    source: Source
+    blocked_url: str
+    reason: str
+    jobs: list[tuple[str | None, int, int]] = field(default_factory=list)  # region, row id, index
+
+
 def _solve_blocked_source(
-    ctx: _Context, source: Source, blocked_url: str, reason: str, notifier: Notifier
-) -> SourceResult | None:
+    ctx: _Context, parked: _Parked, notifier: Notifier
+) -> list[tuple[int, SourceResult]] | None:
     """Let a human solve the challenge of a blocked source in a headed browser (same profile),
-    then scrape the source again. Returns the new result, or None if it stays blocked
-    (cancelled, timed out, challenge still showing). Runs after all other sources, so one
-    waiting human never delays the rest of the run."""
+    then scrape the source's waiting regions again. Returns [(job index, new result)] (a
+    still-blocked result ends the list), or None if it stays blocked (cancelled, timed out,
+    challenge still showing). Runs after all other sources, so one waiting human never delays
+    the rest of the run."""
+    source, blocked_url, reason = parked.source, parked.blocked_url, parked.reason
     settings = ctx.settings
     with virtual_display(settings.in_container, settings.vnc_port) as display:
         solve = None
@@ -458,9 +534,17 @@ def _solve_blocked_source(
             if still:
                 logger.warning("event=solve_still_blocked site=%r reason=%s", source.name, still)
                 return None
-            res = SourceResult(name=source.name)
-            _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
-            return res if res.status != "blocked" else None
+            outcomes: list[tuple[int, SourceResult]] = []
+            for position, (region, _row_id, _index) in enumerate(parked.jobs):
+                ctx.region = region
+                res = SourceResult(name=source.name, region=region)
+                _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
+                if res.status == "blocked":
+                    if position == 0:
+                        return None  # the solve did not help: everything stays blocked
+                    break
+                outcomes.append((position, res))
+            return outcomes
         finally:
             # Runs even when begin_solve itself failed halfway (window open, no solve yet).
             if solve is not None:
@@ -477,9 +561,12 @@ def run_scrape(
     geocoder: Any = None,
     http_client: httpx.Client | None = None,
     notifier: Notifier | None = None,
+    regions: list[str] | None = None,
 ) -> RunResult:
-    """Run every source once. `fetcher` / `geocoder` / `http_client` are injectable for tests;
-    by default they are the real browser, Nominatim geocoder and an httpx client."""
+    """Run every source once per active region (or per region in `regions`). A region-agnostic
+    source (one national crawl) runs once, whatever the number of regions. `fetcher` /
+    `geocoder` / `http_client` are injectable for tests; by default they are the real browser,
+    Nominatim geocoder and an httpx client."""
     settings.ensure_dirs()
     notifier = notifier or Notifier(settings.discord_webhook_url, settings.public_base_url)
     domains = {s.name: s.domain for s in sources}
@@ -501,32 +588,54 @@ def run_scrape(
         geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
         run_id = repo.create_run(conn, trigger)
         result.run_id = run_id
-        area = repo.get_default_area(conn)
-        ring = validate_polygon(json.loads(area["geojson"])) if area is not None else None
-        ctx = _Context(settings, conn, fetcher, geocoder, http, ring, result)
-        # Blocked sources are parked and handled last (see _solve_blocked_source).
-        blocked: list[tuple[Source, int, str, str]] = []
+        db_active = repo.active_regions(conn)
+        # `regions` only limits which jobs run; alerts follow what the user watches (the DB's
+        # active regions), so a one-region manual run still reports a listing of another one.
+        active = regions if regions is not None else db_active
+        ctx = _Context(settings, conn, fetcher, geocoder, http, result, active=set(db_active))
+        logger.info("event=run_plan regions=%s", ",".join(active))
+        # (source, region) jobs, sources outermost so one site's pages stay together and the
+        # per-site rate limit is shared. A region-agnostic source is ONE job with region None.
+        jobs: list[tuple[Source, str | None]] = []
         for source in sources:
-            res = SourceResult(name=source.name)
-            run_source_id = repo.create_run_source(conn, run_id, source.name)
+            if getattr(source, "region_agnostic", False):
+                if any(r in source.regions for r in active):
+                    jobs.append((source, None))
+            else:
+                jobs.extend((source, r) for r in active if r in source.regions)
+        # Blocked sources are parked and handled last (see _solve_blocked_source). Once a source
+        # is blocked, its remaining regions are not requested again in this run.
+        parked: dict[str, _Parked] = {}
+        for source, region in jobs:
+            res = SourceResult(name=source.name, region=region)
+            run_source_id = repo.create_run_source(conn, run_id, source.name, region)
+            index = len(result.sources)
+            result.sources.append(res)
+            if source.name in parked:
+                res.status, res.error = "blocked", "skipped: source blocked earlier in this run"
+                _record_source(ctx, run_source_id, res)
+                parked[source.name].jobs.append((region, run_source_id, index))
+                continue
+            ctx.region = region
             blocked_url = _attempt_source(ctx, source, res)
             _record_source(ctx, run_source_id, res)
-            result.sources.append(res)
             if blocked_url is not None:
-                blocked.append((source, run_source_id, blocked_url, res.error or "blocked"))
-        for source, run_source_id, blocked_url, reason in blocked:
-            index = next(i for i, r in enumerate(result.sources) if r.name == source.name)
+                parked[source.name] = _Parked(
+                    source, blocked_url, res.error or "blocked", [(region, run_source_id, index)]
+                )
+        for entry in parked.values():
             if not settings.captcha_solve_enabled:
-                notifier.captcha_needed(source.name, reason, solve_enabled=False)
+                notifier.captcha_needed(entry.source.name, entry.reason, solve_enabled=False)
                 continue
             try:
-                solved = _solve_blocked_source(ctx, source, blocked_url, reason, notifier)
+                solved = _solve_blocked_source(ctx, entry, notifier)
             except Exception:  # noqa: BLE001 - e.g. no display tools: the source just stays blocked
-                logger.exception("event=solve_failed site=%r", source.name)
+                logger.exception("event=solve_failed site=%r", entry.source.name)
                 continue
-            if solved is not None:
-                result.sources[index] = solved
-                _record_source(ctx, run_source_id, solved)
+            for position, new_res in solved or []:
+                _region, run_source_id, index = entry.jobs[position]
+                result.sources[index] = new_res
+                _record_source(ctx, run_source_id, new_res)
         try:
             _group_and_filter_events(conn, result)
         except Exception:  # noqa: BLE001 - a dedupe problem must not lose the run's results

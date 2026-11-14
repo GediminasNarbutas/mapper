@@ -8,8 +8,10 @@ robots.txt (fetched 2026-11-10, "last updated 2026-10-06"), rules for `User-agen
 - Explicitly crawlable: clean landing paths and "approved page pagination".
 - Not restricted: `?page=N`, listing detail pages (/skelbimai/<slug>-<id>.html), the images under
   /storage/.
-So we use ONLY the path-based Palanga landing pages below plus `?page=N`, never facet query
-strings. A Crawl-delay is stated only for SEO bots (Ahrefs, Semrush); ours is 3-6 s anyway.
+So we use ONLY the path-based city landing pages below plus `?page=N`, never facet query
+strings. Regions: the same paths with the city slug (`CITY_SLUGS`); Kaunas verified live
+(2026-11-10), the slugs of the other cities come from the site's own page data.
+A Crawl-delay is stated only for SEO bots (Ahrefs, Semrush); ours is 3-6 s anyway.
 
 Search URLs (Palanga settlement = the whole municipality: Šventoji, Kunigiškės, Monciškės,
 Vanagupė, ... appear as "microdistrict" of city "Palanga"), for sale:
@@ -38,10 +40,21 @@ from app.scraping.base import ListingType, RawListing
 
 DOMAIN = "domoplius.lt"
 BASE = f"https://{DOMAIN}"
-SEARCH_PATHS: dict[ListingType, str] = {
-    "apartment": "/skelbimai/butai/pardavimas/palanga",
-    "house": "/skelbimai/namai-kotedzai-sodai/pardavimas/palanga",
-    "land": "/skelbimai/sklypai/pardavimas/palanga",
+CATEGORY_PATHS: dict[ListingType, str] = {
+    "apartment": "/skelbimai/butai/pardavimas/",
+    "house": "/skelbimai/namai-kotedzai-sodai/pardavimas/",
+    "land": "/skelbimai/sklypai/pardavimas/",
+}
+# The site's own settlement slugs (flats/sale combinations in the page data of a Kaunas results
+# page, 2026-11-10: neringa, vilnius, kaunas, klaipeda, siauliai, panevezys; palanga from v1).
+CITY_SLUGS: dict[str, str] = {
+    "palanga": "palanga",
+    "neringa": "neringa",
+    "vilnius": "vilnius",
+    "kaunas": "kaunas",
+    "klaipeda": "klaipeda",
+    "siauliai": "siauliai",
+    "panevezys": "panevezys",
 }
 # The site's own category names -> ours. "buildings" covers houses, cottages and garden houses.
 TYPE_MAP: dict[str, ListingType] = {"flats": "apartment", "buildings": "house", "sites": "land"}
@@ -135,9 +148,15 @@ class Domoplius:
     name = "domoplius"
     domain = DOMAIN
     image_hosts = (DOMAIN,)  # listing images are served from /storage/ on the main domain
+    regions = frozenset(CITY_SLUGS)
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
-        return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
+    def search_urls(
+        self, types: tuple[ListingType, ...], region: str | None = "palanga"
+    ) -> list[str]:
+        slug = CITY_SLUGS.get(region or "")
+        if slug is None:
+            return []
+        return [BASE + CATEGORY_PATHS[t] + slug for t in types if t in CATEGORY_PATHS]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         props = _page_props(html)

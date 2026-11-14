@@ -3,6 +3,7 @@
 robots.txt (fetched 2026-11-10), `User-agent: *`: `Disallow:` (empty = everything allowed).
 No restrictions on the paths or query strings used below.
 
+Regions: other cities use their own ids (`CITY_IDS`), read from rinka's filter markup.
 Search URLs (category path + the site's own city filter; Palanga is city id 89 and includes
 Šventoji, Monciškės, Kunigiškės: the card says "Palanga" and the detail page the settlement):
     /nekilnojamojo-turto-skelbimai/parduodami-butai?cities[]=89&per_page=24    apartments
@@ -32,13 +33,25 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
 
+from app.core.regions import REGIONS
 from app.core.urls import is_https_on_domain
 from app.scraping.base import ListingType, RawListing
 
 DOMAIN = "rinka.lt"
 BASE = f"https://www.{DOMAIN}"
 _CATEGORY = "/nekilnojamojo-turto-skelbimai"
-_PALANGA = "cities%5B%5D=89&per_page=24"
+# rinka's own city ids, from the filter markup of its apartments page (2026-11-10): Alytus 6,
+# Kaunas 21, Klaipeda 58, Panevezys 38, Siauliai 48, Vilnius 2 (popular cities) and Neringa 96,
+# Palanga 89 (autocomplete list). A Kaunas page (cities[]=21) was loaded and parsed.
+CITY_IDS: dict[str, int] = {
+    "palanga": 89,
+    "neringa": 96,
+    "vilnius": 2,
+    "kaunas": 21,
+    "klaipeda": 58,
+    "siauliai": 48,
+    "panevezys": 38,
+}
 SEARCH_PATHS: dict[ListingType, str] = {
     "apartment": f"{_CATEGORY}/parduodami-butai",
     "house": f"{_CATEGORY}/parduodami-namai",
@@ -129,9 +142,16 @@ def _attributes(soup: BeautifulSoup) -> dict[str, str]:
 class Rinka:
     name = "rinka"
     domain = DOMAIN
+    regions = frozenset(CITY_IDS)
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
-        return [f"{BASE}{SEARCH_PATHS[t]}?{_PALANGA}" for t in types if t in SEARCH_PATHS]
+    def search_urls(
+        self, types: tuple[ListingType, ...], region: str | None = "palanga"
+    ) -> list[str]:
+        city = CITY_IDS.get(region or "")
+        if city is None:
+            return []
+        query = f"cities%5B%5D={city}&per_page=24"
+        return [f"{BASE}{SEARCH_PATHS[t]}?{query}" for t in types if t in SEARCH_PATHS]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
@@ -164,7 +184,8 @@ class Rinka:
         place = attrs.get("Mikrorajonas / Gyvenvietė") or attrs.get("Miestas / Rajonas", "")
         street = attrs.get("Gatvė", "")
         settlement = place.split("/")[-1].strip()
-        parts = [p for p in (street, settlement, "Palanga") if p]
+        town = REGIONS[listing.region].town if listing.region in REGIONS else "Palanga"
+        parts = [p for p in (street, settlement, town) if p]
         address = ", ".join(dict.fromkeys(parts)) if street or settlement else None
         return dataclasses.replace(
             listing,

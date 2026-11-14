@@ -122,7 +122,13 @@ class Kurortont:
     domain = DOMAIN
     image_hosts = (DOMAIN,)  # images are served from /images_mod/ on the same host
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
+    regions = frozenset({"palanga"})  # Palanga-area agencies: nothing to search elsewhere
+
+    def search_urls(
+        self, types: tuple[ListingType, ...], region: str | None = "palanga"
+    ) -> list[str]:
+        if region != "palanga":
+            return []
         return [BASE + SEARCH_PATHS[t] for t in types if t in SEARCH_PATHS]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:

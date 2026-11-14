@@ -250,7 +250,7 @@ def test_detail_gives_coordinates(name: str, lat: float, lon: float) -> None:
 
 def test_detail_without_a_trusted_position_keeps_the_listing() -> None:
     base = RawListing("aruodas", "1-1", f"{BASE}/x-1-1/", "t", "apartment")
-    far = '<a id="thumbdirections" href="https://maps.google.lt?daddr=(54.7, 25.3)">x</a>'
+    far = '<a id="thumbdirections" href="https://maps.google.lt?daddr=(55.0, 22.5)">x</a>'
     assert SOURCE.parse_detail(far, base) == base
     assert SOURCE.parse_detail("<html></html>", base) == base
 

@@ -221,6 +221,12 @@ page loads per site, up to `SCRAPE_MAX_PAGES` result pages per search and `SCRAP
 detail pages per site. Detail pages are fetched only for listings that still lack coordinates, so
 the map gets more precise over the first few days.
 
+Removal tracking needs a complete crawl: when a search hits `SCRAPE_MAX_PAGES` the run is marked
+incomplete and no listing of that (source, region) is marked removed. For a big city raise its
+own cap, e.g. `SCRAPE_MAX_PAGES_VILNIUS=60` (names: `SCRAPE_MAX_PAGES_` + the region key in
+capitals; unset regions use `SCRAPE_MAX_PAGES`). Each extra page costs 3-6 s and one more request
+to the site, so only raise it where you want removals tracked.
+
 For a quick trial first, in `.env` set `SOURCES=domoplius,kampas,capital`, `SCRAPE_MAX_PAGES=1`,
 `SCRAPE_MAX_DETAILS=2`, run `docker compose up -d`, scrape, and remove those lines afterwards.
 

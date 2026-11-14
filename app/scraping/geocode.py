@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from app.core.regions import REGIONS, geocode_box, in_any_box, region_of_text
 from app.scraping.base import RawListing
 
 logger = logging.getLogger(__name__)
@@ -32,20 +33,27 @@ SETTLEMENT_CENTROIDS: tuple[tuple[str, tuple[float, float]], ...] = (
     ("nemirset", (55.9970, 21.0690)),  # Nemirseta
     ("buting", (56.0640, 21.0630)),  # Būtingė
     ("palang", (55.9175, 21.0686)),  # Palanga
+    # Curonian Spit settlements (Neringa)
+    ("juodkrant", (55.5560, 21.1090)),  # Juodkrantė
+    ("preil", (55.3850, 21.0600)),  # Preila
+    ("pervalk", (55.3530, 21.0570)),  # Pervalka
+    ("nida", (55.3040, 21.0050)),  # Nida
 )
-# Rough box around Palanga municipality. A Nominatim hit outside it is a namesake street
-# elsewhere in Lithuania, not our listing.
-LAT_RANGE = (55.80, 56.12)
-LON_RANGE = (20.95, 21.25)
+# A Nominatim hit must lie in the listing's region (its polygon bounds plus a margin; any region
+# when the listing has none yet): otherwise it is a namesake street elsewhere in Lithuania.
 _ASCII = str.maketrans("ąčęėįšųūžĄČĘĖĮŠŲŪŽ", "aceeisuuzACEEISUUZ")
 
 
 def settlement_centroid(*texts: str | None) -> tuple[float, float] | None:
-    """Centre of the first known settlement mentioned in the texts."""
+    """Centre of the first known settlement mentioned in the texts, else the centre of the
+    region (city) they name."""
     haystack = " ".join(t for t in texts if t).translate(_ASCII).lower()
     for stem, point in SETTLEMENT_CENTROIDS:
         if stem in haystack:
             return point
+    named = region_of_text(*texts)
+    if named is not None:
+        return REGIONS[named].lat, REGIONS[named].lon
     return None
 
 
@@ -72,7 +80,7 @@ class Geocoder:
         if listing.lat is not None and listing.lon is not None:
             return listing.lat, listing.lon, "exact"
         if listing.address:
-            hit = self._nominatim(listing.address)
+            hit = self._nominatim(listing.address, listing.region)
             if hit is not None:
                 return hit[0], hit[1], "geocoded"
         centroid = settlement_centroid(listing.address, listing.title)
@@ -80,7 +88,7 @@ class Geocoder:
             return centroid[0], centroid[1], "approx"
         return None
 
-    def _nominatim(self, query: str) -> tuple[float, float] | None:
+    def _nominatim(self, query: str, region: str | None = None) -> tuple[float, float] | None:
         key = query.strip().lower()
         row = self.conn.execute(
             "SELECT lat, lon FROM geocode_cache WHERE query = ?", (key,)
@@ -90,7 +98,7 @@ class Geocoder:
         if self._rate_limited:
             return None
         try:
-            point = self._request(query)
+            point = self._request(query, region)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 429:
                 self._rate_limited = True
@@ -121,7 +129,7 @@ class Geocoder:
             )
         return point
 
-    def _request(self, query: str) -> tuple[float, float] | None:
+    def _request(self, query: str, region: str | None = None) -> tuple[float, float] | None:
         with self._lock:
             if self._last_request is not None:
                 wait = MIN_INTERVAL_S - (self._clock() - self._last_request)
@@ -137,8 +145,13 @@ class Geocoder:
         if not results:
             return None
         lat, lon = float(results[0]["lat"]), float(results[0]["lon"])
-        if not (LAT_RANGE[0] <= lat <= LAT_RANGE[1] and LON_RANGE[0] <= lon <= LON_RANGE[1]):
-            logger.info("nominatim hit outside Palanga ignored query=%r", query)
+        if region in REGIONS:
+            lat_min, lat_max, lon_min, lon_max = geocode_box(region)
+            inside = lat_min <= lat <= lat_max and lon_min <= lon <= lon_max
+        else:
+            inside = in_any_box(lat, lon)
+        if not inside:
+            logger.info("nominatim hit outside region ignored region=%s query=%r", region, query)
             return None
         return lat, lon
 

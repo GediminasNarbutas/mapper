@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.core.regions import REGION_KEYS
 from app.db import repo
 from app.scraping import runner
 from app.scraping.base import ListingType, RawListing
@@ -42,13 +43,16 @@ class FakeSource:
     raw_count defaults to len(listings). Tests mutate `pages` between runs."""
 
     domain = "fake.lt"
+    regions = frozenset(REGION_KEYS)
 
     def __init__(self, name: str = "fake", pages: dict | None = None) -> None:
         self.name = name
         self.pages = pages if pages is not None else {}
         self.start_urls = ["https://fake.lt/search"]
+        self.searched: list[str | None] = []  # region of each search_urls call
 
-    def search_urls(self, types: tuple[ListingType, ...]) -> list[str]:
+    def search_urls(self, types: tuple[ListingType, ...], region: str | None) -> list[str]:
+        self.searched.append(region)
         return list(self.start_urls)
 
     def parse_list(self, html: str, page_url: str):

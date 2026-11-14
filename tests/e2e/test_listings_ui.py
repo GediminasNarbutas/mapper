@@ -35,12 +35,12 @@ def prepare(data_dir: Path) -> None:
         seed_listings(conn)
         write_thumbnail(data_dir)
         run_id = repo.create_run(conn, "manual")
-        ok = repo.create_run_source(conn, run_id, "domoplius")
+        ok = repo.create_run_source(conn, run_id, "domoplius", "palanga")
         repo.finish_run_source(
             conn, ok, status="ok", found=6, new_count=1, updated=5, price_changed=1, removed=0,
             error=None,
         )  # fmt: skip
-        blocked = repo.create_run_source(conn, run_id, "kurortont")
+        blocked = repo.create_run_source(conn, run_id, "kurortont", "palanga")
         repo.finish_run_source(
             conn, blocked, status="blocked", found=0, new_count=0, updated=0, price_changed=0,
             removed=0, error=BLOCKED_ERROR,

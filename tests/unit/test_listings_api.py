@@ -44,7 +44,7 @@ def test_response_shape(client, auth, ids) -> None:
         "id", "source", "title", "type", "price", "previous_price", "price_dropped", "area_m2",
         "plot_ares", "rooms", "address", "lat", "lon", "geo_precision", "thumbnail_url", "url",
         "first_seen", "last_seen", "removed_at", "group_id", "group_size", "group_sources",
-        "price_alerts_ignored",
+        "price_alerts_ignored", "region",
     }  # fmt: skip
 
 
@@ -209,7 +209,11 @@ def test_detail_unknown_is_404_and_bad_id_422(client, auth, ids) -> None:
 
 def test_sources_endpoint(client, auth) -> None:
     body = client.get("/api/sources", auth=auth).json()
-    assert {"name": "domoplius", "domain": "domoplius.lt", "enabled": True} in body
+    domoplius = next(s for s in body if s["name"] == "domoplius")
+    assert domoplius["enabled"] is True and domoplius["region_agnostic"] is False
+    assert "kaunas" in domoplius["regions"]
+    ntpulsas = next(s for s in body if s["name"] == "ntpulsas")
+    assert ntpulsas["region_agnostic"] is True
 
 
 def test_listing_routes_need_auth(client, ids) -> None:

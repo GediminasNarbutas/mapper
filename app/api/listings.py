@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from pydantic import BaseModel, ConfigDict, StrictBool
 
+from app.api.regions import check_region
 from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.scraping.sources import ALL_SOURCES, enabled_sources
@@ -76,6 +77,7 @@ def _public(row: dict[str, Any]) -> dict[str, Any]:
         "removed_at": row["removed_at"],
         "group_id": row["group_id"],
         "price_alerts_ignored": bool(row["price_alerts_ignored"]),
+        "region": row["region"],
     }
 
 
@@ -112,8 +114,10 @@ def list_listings(
     # One row per duplicate group (same property on several sites) instead of one per ad.
     group_by: bool = True,
     limit: Annotated[int, Query(ge=1, le=10000)] = 5000,
+    # Which region's listings (default: the selected region). Only that region's own area applies.
+    region: Annotated[str | None, Query(max_length=30)] = None,
 ) -> list[dict[str, Any]]:
-    """Listings inside the current search area. Removed ones are hidden unless
+    """Listings of one region inside its current search area. Removed ones are hidden unless
     status=removed or include_removed=true.
 
     status=ignored / not_ignored filter on the effective "price alerts ignored" flag (the listing
@@ -133,8 +137,10 @@ def list_listings(
             raise HTTPException(status_code=422, detail=f"{name}_min is greater than {name}_max")
     if status == "new" and since is None:
         raise HTTPException(status_code=422, detail="status=new requires since")
+    region_key = check_region(region, _db(request))
     rows = repo.list_listings(
         _db(request),
+        region=region_key,
         price_min=price_min,
         price_max=price_max,
         types=tuple(dict.fromkeys(type or ())),
@@ -191,6 +197,12 @@ def set_price_alerts(
 def list_sources(request: Request) -> list[dict[str, Any]]:
     enabled = {s.name for s in enabled_sources(request.app.state.settings)}
     return [
-        {"name": s.name, "domain": s.domain, "enabled": s.name in enabled}
+        {
+            "name": s.name,
+            "domain": s.domain,
+            "enabled": s.name in enabled,
+            "regions": sorted(s.regions),
+            "region_agnostic": bool(getattr(s, "region_agnostic", False)),
+        }
         for s in ALL_SOURCES.values()
     ]
