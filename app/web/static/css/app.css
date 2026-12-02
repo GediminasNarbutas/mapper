@@ -1095,9 +1095,13 @@ body.resizing {
 }
 
 #solve-screen {
+  /* Same proportions as the Xvfb screen (display.py SCREEN 1600x1000); noVNC scales the remote
+     screen to this box, so it shrinks with the window instead of running below the fold. */
   width: 1600px;
   max-width: 100%;
-  height: 1000px;
+  aspect-ratio: 1600 / 1000;
+  height: auto;
+  max-height: calc(100vh - 160px);
   background: var(--bg-grouped);
   border-radius: var(--radius-card);
   overflow: hidden;
