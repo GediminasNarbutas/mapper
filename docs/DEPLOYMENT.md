@@ -53,14 +53,14 @@ Open <http://127.0.0.1:8080>, log in with `APP_USER` / `APP_PASSWORD`. Data goes
 ### Run in Docker
 
 ```powershell
-docker compose up -d --build
+bash scripts/build.sh          # Git Bash: prints the version, then docker compose up -d --build
 docker compose ps              # STATUS should become "healthy" within ~30 s
 docker compose logs -f app
 docker compose down
 ```
 
 If port 8080 is taken by another project, set `APP_PORT=8081` in `.env` (or per command:
-`$env:APP_PORT=8081; docker compose up -d --build`). The app is then at <http://127.0.0.1:8081>.
+`$env:APP_PORT=8081; bash scripts/build.sh`). The app is then at <http://127.0.0.1:8081>.
 
 The container is hardened: non-root, read-only root filesystem, all capabilities dropped,
 `no-new-privileges`. Only `./data` (mounted at `/app/data`) and an in-memory `/tmp` are writable.
@@ -190,13 +190,15 @@ compromise; the LAN-only exposure and the read-only container remain the primary
 Either in the UI: **Docker** tab -> Compose -> **Add New Stack** -> name `mapper`, then open the
 stack's gear icon -> **Edit Stack** -> **Compose File** and enter
 `/mnt/user/appdata/mapper-src/docker-compose.yml` as the project directory
-(Compose Manager versions differ; if in doubt use SSH), then **Compose Up**.
+(Compose Manager versions differ; if in doubt use SSH), then **Compose Up**. Note: the button
+builds without a version, so the image shows `unknown` (and the app logs a warning). Use SSH and
+`bash scripts/build.sh` when you want the version recorded.
 
 Or over SSH, which is the most predictable:
 
 ```bash
 cd /mnt/user/appdata/mapper-src
-docker compose up -d --build
+bash scripts/build.sh          # needs a git checkout to know the version
 docker compose ps
 ```
 
@@ -257,9 +259,17 @@ every few days). To pre-solve at a time of your choosing: **Scrape now** with
 ```bash
 cd /mnt/user/appdata/mapper-src
 git pull
-docker compose up -d --build
+bash scripts/build.sh          # prints "Building mapper <version>" and, at the end, what is running
 docker image prune -f        # drop the superseded image layers
 ```
+
+The version (git describe, commit, build time) is in the image labels, an extra image tag
+(`docker images mapper`; compose itself runs `mapper:local`), `docker compose logs app | grep
+event=startup`, and the UI under **Scrape now**. It is not on `/health`. A plain
+`docker compose up -d --build` still works but shows `unknown` (and logs a warning); an SMB copy
+without `.git`, or a git that refuses the folder (`dubious ownership`: run
+`git config --global --add safe.directory "$PWD"`), also builds as `unknown`. The running app reads
+the version from a file inside the image, so `.env` cannot change it.
 
 (SMB install: copy the new files over the old ones, then the last two commands.) Database
 migrations run automatically at startup. Check `docker compose ps` and `/health` afterwards.

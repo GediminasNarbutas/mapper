@@ -22,6 +22,8 @@ from app.scheduler import create_scheduler
 from app.security import install_security
 from app.settings import Settings, load_settings
 
+log = logging.getLogger(__name__)
+
 STATIC_DIR = Path(__file__).parent / "web" / "static"
 SEED_AREA = Path(__file__).parents[1] / "seed" / "default_area.geojson"
 
@@ -35,6 +37,22 @@ def seed_default_area(conn: sqlite3.Connection) -> None:
     ring = validate_polygon(geojson)  # a broken seed file should fail loudly at startup
     # Store the normalized ring (closed, floats), same as API saves, so history/UI agree.
     repo.insert_default_area(conn, json.dumps(ring_to_geojson(ring)))
+
+
+def log_build_version(settings: Settings) -> None:
+    """First log line of every start: which build is this. An image without a version was not
+    built through scripts/build.sh, so it may be stale; that deserves a warning."""
+    log.info(
+        "event=startup version=%s commit=%s built_at=%s",
+        settings.app_version,
+        settings.app_commit,
+        settings.app_built_at,
+    )
+    if settings.in_container and settings.app_version == "unknown":
+        log.warning(
+            "event=build_version_unknown hint=%s",
+            "image_built_without_scripts/build.sh;_rebuild_with_it_to_know_what_is_running",
+        )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -54,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        log_build_version(settings)
         validate_seeds()  # a broken region seed fails startup, not a later click
         settings.ensure_dirs()
         conn = connect(settings.db_path)

@@ -69,7 +69,7 @@ same profile (section 6).
 
 ## 4. Manual UI checklist
 
-Start the app (`docker compose up -d --build`, or uvicorn) with some data: either a scrape
+Start the app (`bash scripts/build.sh`, or uvicorn) with some data: either a scrape
 (`SOURCES=domoplius,kampas,capital SCRAPE_MAX_PAGES=1 SCRAPE_MAX_DETAILS=2`) or an existing
 database. Log in, then tick each item:
 
@@ -197,5 +197,5 @@ uv run pytest
 uv run pytest -m e2e
 uv run python scripts/check_fixtures.py
 uv export --format requirements-txt --no-hashes > req.txt && uvx pip-audit -r req.txt   # then delete req.txt
-docker compose up -d --build && docker compose ps    # healthy
+bash scripts/build.sh && docker compose ps    # healthy
 ```

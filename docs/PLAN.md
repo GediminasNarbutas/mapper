@@ -34,7 +34,7 @@ Leaflet map with hover cards, filters, clustering, list view and a status panel.
 | Models | Opus plan/review, Sonnet implement, Haiku chores |
 | Git | Branch `feat/v1`, commit + tag per milestone, push at each gate |
 | Tests | HTML fixtures (offline) + one live smoke test per source |
-| Deployment | `docker compose up -d --build` on Unraid (Compose Manager), data in `/mnt/user/appdata/mapper` |
+| Deployment | `bash scripts/build.sh` (= `docker compose up -d --build` plus the version) on Unraid (Compose Manager), data in `/mnt/user/appdata/mapper` |
 | Local dev | uv-managed Python 3.12 venv |
 | GateGuard | Kept enabled. Agents answer its fact prompts and retry |
 | Permissions | Project allowlist in `.claude/settings.json` + auto mode |
@@ -175,6 +175,10 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - [x] Multi-region support (Palanga default, Neringa, Vilnius, Kaunas, Klaipėda, Šiauliai, Panevėžys): `app/core/regions.py` registry + seed polygons in `seed/regions/`, migration `005_regions.sql` (`areas.region`, `listings.region`, `run_sources.region`, `regions`, `app_state`; existing data becomes `palanga`), `/api/regions*`, region-scoped area/listing/run APIs, `Source.search_urls(types, region)` + `regions` for all nine sources (skelbiu ids supplied by the user, rinka ids from its filter markup, domoplius/kampas/capital slugs read from live pages, aruodas slugs derived), runner iterating active regions with removal scoped per (source, region), per-region dedupe, region-tagged Discord messages, region picker + "Scrape daily" switch in the UI. Open: capital.lt slugs for Šiauliai/Panevėžys are derived (Neringa unsupported); aruodas region slugs are unverified (site blocks headless loads); region draft polygons are approximate by design.
 
 - [x] Consistent headed browser for bot-protected sources (aruodas, skelbiu). Root cause of the endless CAPTCHA loop (verified 2026-12-02): scheduled runs used headless Chromium (user agent `HeadlessChrome/…`, SwiftShader GPU) while the solve window is headed Chromium (`Chrome/…`). PerimeterX/Cloudflare clearance cookies are bound to the user agent and device, so a solve never carried over to the next run. Fix: sources in `SCRAPE_HEADED_SOURCES` (default `aruodas,skelbiu`) are always scraped headed with the same profile, window size and display type as the solve window (Xvfb without VNC in the container, the desktop in dev), so the browser identity never changes. No user-agent override, no stealth: the automation flag stays as Playwright sets it. Tests + rule/doc updates; reviewed by Opus (`ecc:code-reviewer`)
+
+- [x] Visible build version: every image carries the git version it was built from (`git describe --always --dirty` + commit + build time) as build args → OCI labels, image tag and `APP_VERSION` env. `scripts/build.sh` prints the version before building, and so does `docker compose up -d --build` run through it. The app logs it at startup and shows the version and short commit hash as visible text on the website (full commit + build time on hover). A build without the script shows `unknown` and logs a warning, so a stale or unidentified image is obvious. Not exposed on the unauthenticated `/health`
+
+- [ ] Manual scrape with selectable sources: "Scrape now" gets a dropdown with "All sources" (default) and one checkbox per enabled source covering the selected region(s). `POST /api/runs?sources=a,b` restricts the run to those sources (validated against the enabled list; unknown → 400). Scheduled runs unchanged. Removal/dedupe stay correct because removal is already judged per (source, region)
 
 ## Out of scope for v1 (candidates for v2)
 Rentals; Telegram/email notifications; GHCR images; multi-polygon search areas; mobile layout polish.

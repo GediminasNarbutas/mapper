@@ -38,6 +38,21 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY app ./app
 COPY seed ./seed
 
+# Build identity, passed in by scripts/build.sh (through docker-compose.yml build args). Declared
+# after the dependency layers on purpose: a new version string then never invalidates the cached
+# uv sync. The image contains no .git; this is the only record of what it was built from.
+# Without the script all three stay "unknown" and the app warns about it at startup.
+ARG APP_VERSION=unknown
+ARG APP_COMMIT=unknown
+ARG APP_BUILT_AT=unknown
+LABEL org.opencontainers.image.version=$APP_VERSION \
+      org.opencontainers.image.revision=$APP_COMMIT \
+      org.opencontainers.image.created=$APP_BUILT_AT
+# A file, not ENV: the app reads the version from here, so `env_file: .env` or a compose
+# `environment:` entry cannot make the running container claim a different build.
+RUN printf 'version=%s\ncommit=%s\nbuilt_at=%s\n' "$APP_VERSION" "$APP_COMMIT" "$APP_BUILT_AT" \
+    > /app/BUILD_INFO
+
 # Only /app/data is writable at runtime. The compose file runs the container as
 # PUID:PGID (Unraid default 99:100) without any capabilities; pwuser is the fallback
 # when the image is run without compose.

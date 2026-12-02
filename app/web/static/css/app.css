@@ -1108,3 +1108,10 @@ body.resizing {
     transition: none !important;
   }
 }
+
+/* Which build is running (see js/status.js). */
+.build-version {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--label-2);
+}

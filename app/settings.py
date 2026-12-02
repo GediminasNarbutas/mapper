@@ -69,6 +69,24 @@ def allowed_hosts_from(explicit: str, lan_bind_ip: str, public_base_url: str) ->
     return tuple(names)
 
 
+# Written into the image by the Dockerfile (version=..., commit=..., built_at=... lines).
+BUILD_INFO_PATH = Path("/app/BUILD_INFO")
+
+
+def read_build_info(path: Path) -> dict[str, str]:
+    """version/commit/built_at baked into the image; empty when the file is missing or broken."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    info = {}
+    for line in lines:
+        key, _, value = line.partition("=")
+        if value.strip():
+            info[key.strip()] = value.strip()
+    return info
+
+
 # Bot-protected sources whose clearance cookies need one stable (headed) browser identity.
 DEFAULT_HEADED_SOURCES = ("aruodas", "skelbiu")
 
@@ -114,6 +132,11 @@ class Settings:
     # blocked source without any browser, "headed" also opens a real headed browser.
     # Never settable through the HTTP API.
     test_fake_block: str = ""
+    # Build identity, baked into the image as /app/BUILD_INFO by scripts/build.sh. "dev" = running
+    # from a source checkout, "unknown" = an image built without the script.
+    app_version: str = "dev"
+    app_commit: str = "unknown"
+    app_built_at: str = "unknown"
 
     def max_pages_for(self, region: str | None) -> int:
         """Result-page cap per start URL for a (source, region) job."""
@@ -234,6 +257,19 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         if headed_raw is None
         else tuple(n.strip().lower() for n in headed_raw.split(",") if n.strip())
     )
+    in_container = environ.get("IN_CONTAINER") == "1"
+    if in_container:
+        # Only the file baked into the image counts: environment variables (.env, compose) must
+        # not be able to make a container claim another build. Missing file = "unknown".
+        info = read_build_info(BUILD_INFO_PATH)
+        build = {k: info.get(k, "unknown") for k in ("version", "commit", "built_at")}
+    else:
+        # Source checkout: "dev", with an env override for tests and experiments.
+        build = {
+            "version": environ.get("APP_VERSION", "").strip() or "dev",
+            "commit": environ.get("APP_COMMIT", "").strip() or "unknown",
+            "built_at": environ.get("APP_BUILT_AT", "").strip() or "unknown",
+        }
     return Settings(
         app_user=user,
         app_password=password,
@@ -253,10 +289,13 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         captcha_solve_enabled=bool_setting("CAPTCHA_SOLVE_ENABLED", True),
         public_base_url=public_base_url,
         allowed_hosts=allowed_hosts,
-        in_container=environ.get("IN_CONTAINER") == "1",
+        in_container=in_container,
         test_fake_block=(
             environ.get("MAPPER_TEST_FAKE_BLOCK", "").strip().lower()
             if environ.get("MAPPER_TESTING") == "1"
             else ""
         ),
+        app_version=build["version"],
+        app_commit=build["commit"],
+        app_built_at=build["built_at"],
     )

@@ -73,6 +73,22 @@
     return response.json();
   }
 
+  // Which build is running: version and short commit, visible under the scrape button; the
+  // hover title has the full commit and build time.
+  // Fetched once: it cannot change without a restart (which reloads the page).
+  async function showVersion() {
+    const box = document.getElementById("build-version");
+    try {
+      const response = await fetch("/api/version", { credentials: "same-origin" });
+      if (!response.ok) return;
+      const info = await response.json();
+      box.textContent = "Build " + info.version + " · " + info.commit.slice(0, 7);
+      box.title = "commit " + info.commit + ", built " + info.built_at;
+    } catch (e) {
+      // The version is a nicety; the rest of the panel must not depend on it.
+    }
+  }
+
   // Banner on top of the page while a blocked site waits for a human. Site and host come from
   // our own source list / scraped URLs, so they go through textContent like everything else.
   async function refreshBanner() {
@@ -159,6 +175,7 @@
   document.addEventListener("mapper:region-changed", refresh);
   document.addEventListener("mapper:scrape-started", pollUntilDone);
 
+  showVersion();
   window.mapperRegion.ready
     .then(refresh)
     .then((run) => {

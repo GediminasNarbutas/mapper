@@ -69,8 +69,14 @@ runner, geocoding, CAPTCHA display, `sources/`), `app/web/static/` (UI, vendored
 
 ```bash
 cp .env.example .env        # set APP_USER and APP_PASSWORD (12+ characters)
-docker compose up -d --build
+bash scripts/build.sh       # = docker compose up -d --build, with the git version baked in
 ```
+
+`bash scripts/build.sh` prints which version it builds and which one is running afterwards; the
+same version is in the image labels, an extra image tag (`mapper:<version>`; compose itself runs
+`mapper:local`), the startup log and the UI (side panel, under **Scrape now**). Plain
+`docker compose up -d --build` still works, but the build then shows `unknown` and the app logs a
+warning. On Windows run it from Git Bash.
 
 Open <http://127.0.0.1:8080> (set `APP_PORT` in `.env` if 8080 is taken), log in, click **Scrape
 now**. For local development without Docker:
