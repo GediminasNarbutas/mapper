@@ -139,6 +139,10 @@ class RateLimiter:
         return slept
 
 
+# Window options shared by the CAPTCHA solve window and headed scrapes. Keep them in ONE place:
+# a clearance cookie is tied to the browser identity, so the two must never drift apart.
+WINDOW_ARGS = ("--window-position=0,0", "--window-size=1280,900")
+
 _SITE_NAME = re.compile(r"^[a-z0-9_-]+$")
 
 
@@ -151,9 +155,16 @@ class BrowserFetcher:
         *,
         headless: bool = True,
         limiter: RateLimiter | None = None,
+        headed_sites: frozenset[str] = frozenset(),
+        in_container: bool = False,
     ) -> None:
         self.browser_dir = browser_dir
         self.headless = headless
+        # Sites that are ALWAYS scraped headed (bot-protected ones), so the browser identity
+        # (user agent, GPU) matches the solve window. In the container that needs an X display.
+        self.headed_sites = headed_sites
+        self.in_container = in_container
+        self._scrape_xvfb: Any = None
         self.limiter = limiter or RateLimiter()
         self._playwright: Any = None
         self._contexts: dict[str, Any] = {}
@@ -178,28 +189,53 @@ class BrowserFetcher:
         # Chromium's own sandbox needs user namespaces, which the hardened container
         # (cap_drop ALL, non-root uid) does not have. The container itself is the sandbox
         # there (Dockerfile sets IN_CONTAINER=1); on a dev machine keep Chromium's sandbox on.
-        headed = site in self._headed
+        solving = site in self._headed
+        headed = solving or site in self.headed_sites
         options: dict[str, Any] = {}
+        display: str | None = None
         if headed:
-            # A human works in this window: natural size, not Playwright's fixed viewport.
+            # A human works in the solve window: natural size, not Playwright's fixed viewport.
+            # The scrape window uses the very same options so the identity does not change.
             options["no_viewport"] = True
-            args = ["--window-position=0,0", "--window-size=1280,900"]
-            # App mode: no address bar or tabs, so the human cannot be steered (or tempted) into
-            # typing or opening other URLs in the window; they only solve the challenge.
-            if self._solve_url and self._solve_url.split(":", 1)[0] in ("http", "https", "data"):
+            args = list(WINDOW_ARGS)
+            # App mode (solve only): no address bar or tabs, so the human cannot be steered (or
+            # tempted) into typing or opening other URLs; they only solve the challenge.
+            if (
+                solving
+                and self._solve_url
+                and self._solve_url.split(":", 1)[0] in ("http", "https", "data")
+            ):
                 args.append(f"--app={self._solve_url}")
             options["args"] = args
+            display = self._display if solving else self._scrape_display()
+        logger.info(
+            "event=browser_launch site=%s mode=%s display=%s",
+            site,
+            "headed" if headed else "headless",
+            display,
+        )
         ctx = self._playwright.chromium.launch_persistent_context(
             str(profile),
             headless=self.headless and not headed,
             chromium_sandbox=os.environ.get("IN_CONTAINER") != "1",
             locale="lt-LT",
-            env=browser_env(self._display if headed else None),
+            env=browser_env(display),
             **options,
         )
         ctx.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
         self._contexts[site] = ctx
         return ctx
+
+    def _scrape_display(self) -> str | None:
+        """X display for a headed scrape: a private Xvfb in the container (started once, stopped
+        in close()), the desktop (None) in dev. A failed start raises, never goes headless."""
+        if not self.in_container:
+            return None
+        from app.scraping import display
+
+        if self._scrape_xvfb is None:
+            self._scrape_xvfb = display.start_scrape_display()
+        return display.SCRAPE_DISPLAY_NAME
 
     def fetch(self, site: str, url: str) -> FetchedPage:
         """Load one page. Raises SiteBlocked on a block; other errors propagate."""
@@ -245,7 +281,8 @@ class BrowserFetcher:
         return detect_block(200, page.content())
 
     def end_solve(self, site: str) -> None:
-        """Close the headed window; the next fetch opens a headless context again."""
+        """Close the solve window. The next fetch reopens the profile the normal way: headed for
+        `headed_sites` (same identity as the solve), headless for every other site."""
         self._close_context(site)
         self._headed.discard(site)
         self._display = None
@@ -266,6 +303,14 @@ class BrowserFetcher:
             except Exception:  # noqa: BLE001 - closing is best effort, nothing to recover
                 logger.warning("closing browser context failed", exc_info=True)
         self._contexts.clear()
+        if self._scrape_xvfb is not None:
+            from app.scraping import display
+
+            try:
+                display.stop_scrape_display(self._scrape_xvfb)
+            except Exception:  # noqa: BLE001 - cleanup is best effort
+                logger.warning("event=scrape_display_stop_failed", exc_info=True)
+            self._scrape_xvfb = None
         if self._playwright is not None:
             self._playwright.stop()
             self._playwright = None

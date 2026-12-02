@@ -227,6 +227,10 @@ own cap, e.g. `SCRAPE_MAX_PAGES_VILNIUS=60` (names: `SCRAPE_MAX_PAGES_` + the re
 capitals; unset regions use `SCRAPE_MAX_PAGES`). Each extra page costs 3-6 s and one more request
 to the site, so only raise it where you want removals tracked.
 
+`SCRAPE_HEADED_SOURCES` (default `aruodas,skelbiu`) lists the bot-protected sources that are scraped
+in a headed browser, on a private Xvfb inside the container. Their CAPTCHA clearance is bound to the
+browser identity, so a headless run would never reuse a solve. Empty means none. In dev, those sources open visible Chromium windows during runs, and a Linux dev box without DISPLAY will fail them.
+
 For a quick trial first, in `.env` set `SOURCES=domoplius,kampas,capital`, `SCRAPE_MAX_PAGES=1`,
 `SCRAPE_MAX_DETAILS=2`, run `docker compose up -d`, scrape, and remove those lines afterwards.
 

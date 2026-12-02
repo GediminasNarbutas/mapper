@@ -128,3 +128,16 @@ def test_per_region_page_caps_are_parsed_from_the_environment() -> None:
 def test_per_region_page_cap_must_be_a_positive_integer(bad: str) -> None:
     with pytest.raises(SettingsError, match="SCRAPE_MAX_PAGES_VILNIUS"):
         load_settings({**GOOD, "SCRAPE_MAX_PAGES_VILNIUS": bad})
+
+
+def test_headed_sources_default_is_the_bot_protected_pair() -> None:
+    assert load_settings(dict(GOOD)).scrape_headed_sources == ("aruodas", "skelbiu")
+
+
+def test_headed_sources_empty_string_means_none() -> None:
+    assert load_settings({**GOOD, "SCRAPE_HEADED_SOURCES": ""}).scrape_headed_sources == ()
+
+
+def test_headed_sources_custom_list_is_trimmed_and_lowercased() -> None:
+    env = {**GOOD, "SCRAPE_HEADED_SOURCES": " Skelbiu , domoplius ,"}
+    assert load_settings(env).scrape_headed_sources == ("skelbiu", "domoplius")

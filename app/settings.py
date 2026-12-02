@@ -69,6 +69,10 @@ def allowed_hosts_from(explicit: str, lan_bind_ip: str, public_base_url: str) ->
     return tuple(names)
 
 
+# Bot-protected sources whose clearance cookies need one stable (headed) browser identity.
+DEFAULT_HEADED_SOURCES = ("aruodas", "skelbiu")
+
+
 @dataclass(frozen=True)
 class Settings:
     app_user: str
@@ -79,6 +83,10 @@ class Settings:
     tz: str = "Europe/Vilnius"
     # Enabled source names; empty means "every implemented source".
     sources: tuple[str, ...] = ()
+    # Sources scraped in a headed browser (same identity as the CAPTCHA solve window); their
+    # clearance cookies are bound to the browser's user agent, so headless runs would never reuse
+    # a solve. Names are not validated, like `sources`.
+    scrape_headed_sources: tuple[str, ...] = DEFAULT_HEADED_SOURCES
     scheduler_enabled: bool = True
     log_level: str = "INFO"
     # Politeness caps per source and run. A first run on a big site converges over a few days
@@ -219,6 +227,13 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         raise SettingsError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}")
 
     source_names = tuple(n.strip() for n in environ.get("SOURCES", "").split(",") if n.strip())
+    # Unset = default pair; set but empty = none.
+    headed_raw = environ.get("SCRAPE_HEADED_SOURCES")
+    headed_sources = (
+        DEFAULT_HEADED_SOURCES
+        if headed_raw is None
+        else tuple(n.strip().lower() for n in headed_raw.split(",") if n.strip())
+    )
     return Settings(
         app_user=user,
         app_password=password,
@@ -227,6 +242,7 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         scrape_cron=environ.get("SCRAPE_CRON", "0 4 * * *"),
         tz=environ.get("TZ", "Europe/Vilnius"),
         sources=source_names,
+        scrape_headed_sources=headed_sources,
         scheduler_enabled=environ.get("SCHEDULER_ENABLED", "true").strip().lower()
         not in ("0", "false", "no", "off"),
         log_level=log_level,

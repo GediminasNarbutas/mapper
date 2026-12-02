@@ -15,6 +15,8 @@ live because of Cloudflare).
 The ad's own address line names the settlement (the second part), so the runner's polygon filter
 does the rest.
 
+Anti-bot: scraped HEADED with the solve window's identity (SCRAPE_HEADED_SOURCES): Cloudflare
+clearance is bound to the user agent, so a headless run never reused a solve.
 Anti-bot (checked 2026-11-10): Cloudflare. One headless load through the persistent profile got
 HTTP 403 (earlier: `Cf-Mitigated: challenge`), a block signal in `app/scraping/browser.py`, so the
 runner records the source as `blocked` and the manual-solve flow (`/captcha/skelbiu`, profile

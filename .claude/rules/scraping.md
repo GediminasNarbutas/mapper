@@ -42,7 +42,11 @@
 4. The user solves it via noVNC (proxied behind app auth). On "Done", the app resumes that site in
    the same context. If nothing is solved within `CAPTCHA_TIMEOUT_MIN` (default 30), skip the site
    for this run.
-5. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-evasion plugins, residential
+5. Bot-protected sources (`SCRAPE_HEADED_SOURCES`, default aruodas + skelbiu) are scraped headed
+   with the same profile, window options and display type as the solve window. Clearance cookies
+   are bound to the browser identity, so NEVER switch user agent or headless mode between solve
+   and scrape.
+6. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-evasion plugins, residential
    proxies, faking clicks on challenges.
 
 ## Data extraction

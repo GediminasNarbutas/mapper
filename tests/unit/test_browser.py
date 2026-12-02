@@ -195,3 +195,147 @@ def test_launch_never_inherits_the_app_environment(
     assert "env" in launched
     assert not set(SECRETS) & set(launched["env"])
     assert not any("super-secret" in v or "TOKEN" in v for v in launched["env"].values())
+
+
+# ---- headed scraping for bot-protected sites -------------------------------------------------
+
+
+class _LaunchRecorder:
+    """Stands in for Playwright: records every launch_persistent_context call."""
+
+    def __init__(self) -> None:
+        self.launches: list[dict] = []
+        self.events: list[str] = []  # 'launch' / 'close', in order
+        recorder = self
+
+        class Ctx:
+            pages: list = []
+
+            def set_default_navigation_timeout(self, ms):
+                pass
+
+            def close(self):
+                recorder.events.append("close")
+
+            def new_page(self):
+                class Page:
+                    def goto(self, *a, **k):
+                        pass
+
+                return Page()
+
+        class Chromium:
+            def launch_persistent_context(self, profile, **kwargs):
+                recorder.launches.append(kwargs)
+                recorder.events.append("launch")
+                return Ctx()
+
+        self.chromium = Chromium()
+
+    def stop(self) -> None:
+        pass
+
+
+def _fetcher(
+    tmp_path, headed_sites=frozenset({"aruodas"})
+) -> tuple[BrowserFetcher, _LaunchRecorder]:
+    fetcher = BrowserFetcher(tmp_path, headed_sites=headed_sites)
+    recorder = _LaunchRecorder()
+    fetcher._playwright = recorder
+    return fetcher, recorder
+
+
+def test_headed_site_scrapes_headed_with_the_solve_window_args(tmp_path) -> None:
+    from app.scraping.browser import WINDOW_ARGS
+
+    fetcher, rec = _fetcher(tmp_path)
+    fetcher._context("aruodas")
+    launch = rec.launches[0]
+    assert launch["headless"] is False
+    assert launch["no_viewport"] is True
+    assert launch["args"] == list(WINDOW_ARGS)  # no --app= for a scrape
+    assert not any(a.startswith("--app") for a in launch["args"])
+    assert "user_agent" not in launch  # identity is never overridden
+
+
+def test_solve_window_uses_the_same_args_plus_app_mode(tmp_path) -> None:
+    from app.scraping.browser import WINDOW_ARGS
+
+    fetcher, rec = _fetcher(tmp_path)
+    fetcher.begin_solve("aruodas", "https://example.com/x", None)
+    args = rec.launches[0]["args"]
+    assert rec.launches[0]["headless"] is False
+    assert args[: len(WINDOW_ARGS)] == list(WINDOW_ARGS)
+    assert args[len(WINDOW_ARGS) :] == ["--app=https://example.com/x"]
+
+
+def test_other_sites_stay_headless(tmp_path) -> None:
+    fetcher, rec = _fetcher(tmp_path)
+    fetcher._context("domoplius")
+    launch = rec.launches[0]
+    assert launch["headless"] is True
+    assert "args" not in launch and "no_viewport" not in launch
+
+
+def test_headed_site_relaunches_headed_after_a_solve(tmp_path) -> None:
+    fetcher, rec = _fetcher(tmp_path)
+    fetcher.begin_solve("aruodas", "https://example.com/x", None)
+    fetcher.end_solve("aruodas")
+    fetcher._context("aruodas")
+    assert [launch["headless"] for launch in rec.launches] == [False, False]
+    assert not any(a.startswith("--app") for a in rec.launches[1]["args"])
+
+
+def test_container_scrape_uses_its_own_xvfb_and_stops_it(tmp_path, monkeypatch) -> None:
+    from app.scraping import display
+
+    started, stopped = [], []
+    monkeypatch.setattr(display, "start_scrape_display", lambda: started.append(1) or "proc")
+    monkeypatch.setattr(display, "stop_scrape_display", stopped.append)
+    fetcher, rec = _fetcher(tmp_path, frozenset({"aruodas", "skelbiu"}))
+    fetcher.in_container = True
+    fetcher._context("aruodas")
+    fetcher._context("skelbiu")
+    assert len(started) == 1  # one Xvfb shared by all headed scrapes
+    assert rec.launches[0]["env"]["DISPLAY"] == display.SCRAPE_DISPLAY_NAME
+    fetcher.close()
+    assert stopped == ["proc"]
+
+
+def test_container_xvfb_failure_raises_instead_of_going_headless(tmp_path, monkeypatch) -> None:
+    from app.scraping import display
+
+    def boom():
+        raise RuntimeError("Xvfb did not start")
+
+    monkeypatch.setattr(display, "start_scrape_display", boom)
+    fetcher, rec = _fetcher(tmp_path)
+    fetcher.in_container = True
+    with pytest.raises(RuntimeError):
+        fetcher._context("aruodas")
+    assert rec.launches == []
+
+
+def test_dev_scrape_uses_the_desktop(tmp_path) -> None:
+    fetcher, rec = _fetcher(tmp_path)  # in_container False
+    fetcher._context("aruodas")
+    assert rec.launches[0]["headless"] is False
+
+
+def test_solve_after_a_scrape_closes_it_first_and_uses_the_vnc_display(
+    tmp_path, monkeypatch
+) -> None:
+    from app.scraping import display
+
+    started = []
+    monkeypatch.setattr(display, "start_scrape_display", lambda: started.append(1) or "proc")
+    monkeypatch.setattr(display, "stop_scrape_display", lambda proc: None)
+    fetcher, rec = _fetcher(tmp_path)
+    fetcher.in_container = True
+    fetcher._context("aruodas")  # scrape window on :98
+    assert rec.launches[0]["env"]["DISPLAY"] == display.SCRAPE_DISPLAY_NAME
+    started.clear()
+    fetcher.begin_solve("aruodas", "https://example.com/x", display.DISPLAY_NAME)
+    assert rec.events == ["launch", "close", "launch"]  # same profile never open twice
+    assert rec.launches[1]["env"]["DISPLAY"] == display.DISPLAY_NAME
+    assert started == []  # the solve does not start the scrape Xvfb again

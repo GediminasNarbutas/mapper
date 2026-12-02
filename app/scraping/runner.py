@@ -549,7 +549,8 @@ def _solve_blocked_source(
             # Runs even when begin_solve itself failed halfway (window open, no solve yet).
             if solve is not None:
                 captcha.registry.finish(solve)
-            ctx.fetcher.end_solve(source.name)  # back to headless for later runs
+            # Later runs reopen the profile the normal way (headed or not).
+            ctx.fetcher.end_solve(source.name)
 
 
 def run_scrape(
@@ -584,7 +585,11 @@ def run_scrape(
 
                 fetcher = FakeBlockFetcher(settings.browser_dir, settings.test_fake_block)
             else:
-                fetcher = BrowserFetcher(settings.browser_dir)  # starts Chromium lazily
+                fetcher = BrowserFetcher(  # starts Chromium lazily
+                    settings.browser_dir,
+                    headed_sites=frozenset(settings.scrape_headed_sources),
+                    in_container=settings.in_container,
+                )
         geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`
         run_id = repo.create_run(conn, trigger)
         result.run_id = run_id

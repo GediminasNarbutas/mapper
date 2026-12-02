@@ -7,8 +7,9 @@ FROM mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896
 # uv 0.5.9, pinned by digest like the base image.
 COPY --from=ghcr.io/astral-sh/uv:0.5.9@sha256:ba36ea627a75e2a879b7f36efe01db5a24038f8d577bd7214a6c99d5d4f4b20c /uv /usr/local/bin/uv
 
-# Xvfb (virtual screen) + x11vnc (VNC server for it): started on demand by the app only while a
-# human solves a CAPTCHA (app/scraping/display.py). No window manager, no noVNC server package:
+# Xvfb (virtual screen) + x11vnc (VNC server for it): started on demand by the app while a
+# human solves a CAPTCHA, and (Xvfb only, :98, no VNC) while headed sources are scraped
+# (app/scraping/display.py). No window manager, no noVNC server package:
 # the app itself bridges WebSocket <-> VNC and serves the noVNC client from its static files.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends xvfb x11vnc \
