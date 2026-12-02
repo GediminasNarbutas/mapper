@@ -339,3 +339,15 @@ def test_solve_after_a_scrape_closes_it_first_and_uses_the_vnc_display(
     assert rec.events == ["launch", "close", "launch"]  # same profile never open twice
     assert rec.launches[1]["env"]["DISPLAY"] == display.DISPLAY_NAME
     assert started == []  # the solve does not start the scrape Xvfb again
+
+
+def test_window_is_wide_enough_for_skelbius_desktop_site_and_fits_the_screen() -> None:
+    # skelbiu.lt serves its mobile site below window.innerWidth 1280.
+    from app.scraping import display
+    from app.scraping.browser import WINDOW_ARGS
+
+    size = next(a for a in WINDOW_ARGS if a.startswith("--window-size=")).split("=")[1]
+    width, height = (int(n) for n in size.split(","))
+    assert width - 40 >= 1280  # generous allowance for window chrome
+    screen_w, screen_h, _ = (int(n) for n in display.SCREEN.split("x"))
+    assert screen_w >= width and screen_h >= height

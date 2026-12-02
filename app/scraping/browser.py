@@ -141,7 +141,10 @@ class RateLimiter:
 
 # Window options shared by the CAPTCHA solve window and headed scrapes. Keep them in ONE place:
 # a clearance cookie is tied to the browser identity, so the two must never drift apart.
-WINDOW_ARGS = ("--window-position=0,0", "--window-size=1280,900")
+# The window must be wider than 1280 CSS px INSIDE: skelbiu.lt serves its mobile site when
+# window.innerWidth < 1280, and borders/scrollbar eat ~14 px of the window width.
+# (Must fit in display.SCREEN.)
+WINDOW_ARGS = ("--window-position=0,0", "--window-size=1440,960")
 
 _SITE_NAME = re.compile(r"^[a-z0-9_-]+$")
 

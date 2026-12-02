@@ -175,3 +175,15 @@ def test_page_without_results_raises() -> None:
     blocked = "<html><head><title>Just a moment...</title></head><body></body></html>"
     with pytest.raises(ValueError):
         SOURCE.parse_list(blocked, URLS["butai"])
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://m.skelbiu.lt/skelbimai/?category_id=41&cities=121&mobile_version=1",
+        "https://www.skelbiu.lt/skelbimai/?category_id=41&cities=121&mobile_version=1",
+    ],
+)
+def test_mobile_site_raises_a_clear_error(url: str) -> None:
+    with pytest.raises(ValueError, match="mobile site.*1280 px"):
+        SOURCE.parse_list("<html><body>mobile</body></html>", url)

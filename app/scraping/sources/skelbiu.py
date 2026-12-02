@@ -17,6 +17,10 @@ does the rest.
 
 Anti-bot: scraped HEADED with the solve window's identity (SCRAPE_HEADED_SOURCES): Cloudflare
 clearance is bound to the user agent, so a headless run never reused a solve.
+Besides Cloudflare the site now also sets PerimeterX cookies (`_px3`, `_pxhd`); a headed browser
+passes. The window must be at least 1280 CSS px wide inside (`WINDOW_ARGS` is 1440 px): below that
+the site redirects to `m.skelbiu.lt` (mobile markup, no `#items-list-container`), which
+`parse_list` reports as a clear error. We never follow or rewrite to the m. host.
 Anti-bot (checked 2026-11-10): Cloudflare. One headless load through the persistent profile got
 HTTP 403 (earlier: `Cf-Mitigated: challenge`), a block signal in `app/scraping/browser.py`, so the
 runner records the source as `blocked` and the manual-solve flow (`/captcha/skelbiu`, profile
@@ -187,6 +191,12 @@ class Skelbiu:
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
+        parts = urlsplit(page_url)
+        if parts.hostname == "m.skelbiu.lt" or "mobile_version=1" in parts.query:
+            raise ValueError(
+                "skelbiu.lt served its mobile site (window narrower than 1280 px); "
+                "desktop markup is required"
+            )
         kind, region, current = _page(page_url)
         town = REGIONS[region].town
         container = soup.select_one("#items-list-container")

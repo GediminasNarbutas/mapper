@@ -33,7 +33,7 @@ DISPLAY_NAME = ":99"
 # Headed scraping of bot-protected sources runs on its own Xvfb (no VNC), so a scrape never
 # collides with a solve on DISPLAY_NAME. Same SCREEN, so the browser sees the same screen size.
 SCRAPE_DISPLAY_NAME = ":98"
-SCREEN = "1280x900x24"
+SCREEN = "1600x1000x24"  # larger than browser.WINDOW_ARGS (1440x960), see the note there
 X11_DIR = Path("/tmp/.X11-unix")  # noqa: S108 - tmpfs in compose (read-only root filesystem)
 START_TIMEOUT_S = 10.0
 
