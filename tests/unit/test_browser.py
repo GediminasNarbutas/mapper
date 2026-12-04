@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from app.scraping.browser import BrowserFetcher, RateLimiter, SiteBlocked, detect_block
@@ -466,7 +468,7 @@ class _CdpHarness:
             h.popen_calls.append((args, kwargs))
             return h.proc
 
-        def fake_wait(proc, port, timeout):
+        def fake_wait(proc, port, timeout, profile=None, log=None):
             if not port_ready:
                 raise RuntimeError("browser did not open its debugging port")
 
@@ -510,7 +512,9 @@ def test_unautomated_site_starts_a_plain_chromium_and_attaches_over_cdp(
     assert len(h.popen_calls) == 1
 
 
-def test_unautomated_popen_hides_output_and_uses_the_filtered_env(tmp_path, monkeypatch) -> None:
+def test_unautomated_popen_logs_output_to_a_file_and_uses_the_filtered_env(
+    tmp_path, monkeypatch
+) -> None:
     import subprocess
 
     for name, value in SECRETS.items():
@@ -518,7 +522,9 @@ def test_unautomated_popen_hides_output_and_uses_the_filtered_env(tmp_path, monk
     h = _CdpHarness(monkeypatch)
     _unauto(tmp_path, h)._context("aruodas")
     _, kwargs = h.popen_calls[0]
-    assert kwargs["stdout"] is subprocess.DEVNULL and kwargs["stderr"] is subprocess.DEVNULL
+    # Chromium's own output goes to a log next to the profile, so an early exit can be explained.
+    assert kwargs["stdout"].name == str(tmp_path / "aruodas.chromium.log")
+    assert kwargs["stderr"] is subprocess.STDOUT
     assert not set(SECRETS) & set(kwargs["env"])
 
 
@@ -674,7 +680,7 @@ def test_wait_for_debug_port_fails_fast_when_chromium_exited() -> None:
 
     proc = _FakeProc([])
     proc.exited = True
-    with pytest.raises(RuntimeError, match="exited before opening its debugging port"):
+    with pytest.raises(RuntimeError, match=r"exited \(code \d+\) before opening its debugging"):
         _wait_for_debug_port(proc, 1, 60.0)
 
 
@@ -696,3 +702,147 @@ def test_free_port_returns_a_usable_loopback_port() -> None:
     from app.scraping.browser import _free_port
 
     assert 0 < _free_port() < 65536
+
+
+# ---- stale Chromium profile lock --------------------------------------------------------------
+
+_LOCK_NAMES = ("SingletonLock", "SingletonSocket", "SingletonCookie")
+
+
+def _make_lock(profile, target: str, *, symlink: bool) -> None:
+    import os
+
+    profile.mkdir(parents=True, exist_ok=True)
+    for name in _LOCK_NAMES:
+        path = profile / name
+        if symlink:
+            os.symlink(target if name == "SingletonLock" else "/nonexistent/x", path)
+        else:
+            path.write_text(target)
+
+
+def _can_symlink(tmp_path) -> bool:
+    import os
+
+    try:
+        os.symlink("x", tmp_path / "probe")
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+    (tmp_path / "probe").unlink()
+    return True
+
+
+def _left(profile) -> list[str]:
+    import os
+
+    return [n for n in _LOCK_NAMES if os.path.lexists(profile / n)]
+
+
+def test_lock_from_another_host_is_removed(tmp_path, caplog) -> None:
+    import logging
+
+    from app.scraping.browser import _clear_stale_profile_lock
+
+    profile = tmp_path / "aruodas"
+    _make_lock(profile, "some-old-container-123", symlink=False)
+    with caplog.at_level(logging.INFO):
+        _clear_stale_profile_lock(profile)
+    assert _left(profile) == []
+    assert "event=stale_profile_lock_removed site=aruodas" in caplog.text
+    assert "holder=some-old-container-123" in caplog.text
+
+
+def test_symlink_lock_from_another_host_is_removed_without_touching_target(tmp_path) -> None:
+    from app.scraping.browser import _clear_stale_profile_lock
+
+    if not _can_symlink(tmp_path):
+        pytest.skip("symlinks unavailable")
+    profile = tmp_path / "aruodas"
+    _make_lock(profile, "old-host-1", symlink=True)
+    _clear_stale_profile_lock(profile)
+    assert _left(profile) == []
+
+
+def test_lock_of_dead_pid_on_this_host_is_removed(tmp_path, monkeypatch) -> None:
+    import socket
+
+    import app.scraping.browser as mod
+
+    monkeypatch.setattr(mod, "_pid_running", lambda pid: False)
+    profile = tmp_path / "aruodas"
+    _make_lock(profile, f"{socket.gethostname()}-4242", symlink=False)
+    mod._clear_stale_profile_lock(profile)
+    assert _left(profile) == []
+
+
+def test_lock_of_a_live_pid_on_this_host_is_kept(tmp_path, monkeypatch) -> None:
+    import socket
+
+    import app.scraping.browser as mod
+
+    monkeypatch.setattr(mod, "_pid_running", lambda pid: True)
+    profile = tmp_path / "aruodas"
+    _make_lock(profile, f"{socket.gethostname()}-4242", symlink=False)
+    mod._clear_stale_profile_lock(profile)
+    assert _left(profile) == list(_LOCK_NAMES)
+
+
+@pytest.mark.parametrize("target", ["garbage", "host-notanumber", ""])
+def test_unparseable_lock_is_removed(tmp_path, target) -> None:
+    from app.scraping.browser import _clear_stale_profile_lock
+
+    profile = tmp_path / "aruodas"
+    _make_lock(profile, target, symlink=False)
+    _clear_stale_profile_lock(profile)
+    assert _left(profile) == []
+
+
+def test_profile_without_lock_is_left_alone(tmp_path) -> None:
+    from app.scraping.browser import _clear_stale_profile_lock
+
+    profile = tmp_path / "aruodas"
+    profile.mkdir()
+    (profile / "Cookies").write_text("x")
+    _clear_stale_profile_lock(profile)
+    _clear_stale_profile_lock(tmp_path / "missing")  # no directory: no crash
+    assert (profile / "Cookies").exists()
+
+
+def test_unautomated_launch_clears_a_stale_lock_first(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    _make_lock(tmp_path / "aruodas", "old-host-1", symlink=False)
+    _unauto(tmp_path, h)._context("aruodas")
+    assert _left(tmp_path / "aruodas") == []
+    assert h.popen_calls
+
+
+def test_persistent_launch_clears_a_stale_lock_first(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    _make_lock(tmp_path / "other", "old-host-1", symlink=False)
+    fetcher = BrowserFetcher(tmp_path)
+    fetcher._playwright = h.playwright
+    fetcher._context("other")
+    assert h.persistent_launches == 1
+    assert _left(tmp_path / "other") == []
+
+
+def test_fail_fast_message_names_the_lock_and_the_fix() -> None:
+    from app.scraping.browser import _wait_for_debug_port
+
+    class Dead:
+        def poll(self):
+            return 1
+
+    with pytest.raises(RuntimeError, match=r"profile locked by another Chromium.*Singleton\*"):
+        _wait_for_debug_port(Dead(), 9, 1.0, profile=Path("/p/aruodas"))
+
+
+def test_early_exit_error_quotes_what_chromium_printed(tmp_path) -> None:
+    from app.scraping.browser import _wait_for_debug_port
+
+    log = tmp_path / "aruodas.chromium.log"
+    log.write_text("line one\nERROR: Missing X server or $DISPLAY\n")
+    proc = _FakeProc([])
+    proc.exited = True
+    with pytest.raises(RuntimeError, match=r"Chromium said: .*Missing X server"):
+        _wait_for_debug_port(proc, 1, 60.0, tmp_path / "aruodas", log)

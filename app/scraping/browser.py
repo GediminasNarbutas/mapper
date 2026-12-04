@@ -163,16 +163,87 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _wait_for_debug_port(proc: Any, port: int, timeout: float) -> None:
+_PROFILE_LOCK_FILES = ("SingletonLock", "SingletonSocket", "SingletonCookie")
+
+
+def _pid_running(pid: int) -> bool:
+    """Is `pid` a live process? POSIX only: on Windows os.kill would TERMINATE the process, and
+    Chromium does not use SingletonLock there, so we never get here."""
+    if os.name != "posix":
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by someone else
+    # A container restart keeps its hostname but reuses small pids (e.g. our own app), so a live
+    # pid only holds the lock if it really is a Chromium process.
+    try:
+        name = Path(f"/proc/{pid}/comm").read_text().strip().lower()
+    except OSError:
+        return True  # no /proc to ask: assume the lock holder is real
+    return "chrom" in name
+
+
+def _clear_stale_profile_lock(profile: Path) -> None:
+    """Remove Chromium's leftover profile lock before launching.
+
+    Chromium locks a profile with a SingletonLock symlink whose target is "<hostname>-<pid>".
+    A killed Chromium, or a previous container (new hostname on every rebuild), leaves it behind
+    and the next Chromium then exits at once, believing the profile is in use. The lock is stale
+    when it names another host, a dead pid, or cannot be parsed. A lock held by a live process
+    on this host is left alone. Best effort: never raises."""
+    lock = profile / "SingletonLock"
+    try:
+        try:
+            holder = os.readlink(lock)
+        except OSError:
+            if not lock.is_file():  # no lock (or no profile yet)
+                return
+            holder = lock.read_text(errors="replace").strip()  # plain file: Windows / tests
+        host, _, pid_text = holder.rpartition("-")
+        if host == socket.gethostname() and pid_text.isdigit() and _pid_running(int(pid_text)):
+            return
+        for name in _PROFILE_LOCK_FILES:
+            (profile / name).unlink(missing_ok=True)  # unlinks the symlink, not its target
+        logger.info("event=stale_profile_lock_removed site=%s holder=%s", profile.name, holder)
+    except OSError as exc:
+        logger.warning("event=profile_lock_check_failed site=%s error=%s", profile.name, exc)
+
+
+def _chromium_log_path(profile: Path) -> Path:
+    """Where the unautomated Chromium's own stdout/stderr go: next to the profile (not inside,
+    so it survives lock cleanup), overwritten at every launch. Read when Chromium dies early."""
+    return profile.parent / f"{profile.name}.chromium.log"
+
+
+def _log_tail(path: Path | None, max_chars: int = 400) -> str:
+    """The last lines Chromium printed, on one line, or "" when there is no log."""
+    if path is None:
+        return ""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return ""
+    return " | ".join(line.strip() for line in text.strip().splitlines()[-5:])[-max_chars:]
+
+
+def _wait_for_debug_port(
+    proc: Any, port: int, timeout: float, profile: Path | None = None, log: Path | None = None
+) -> None:
     """Wait until Chromium accepts connections on 127.0.0.1:`port`. Fails fast if the process
-    already exited (e.g. the profile is open in another Chromium window, which takes over the
+    already exited (e.g. the profile is locked by another Chromium, which takes over the
     launch), and raises RuntimeError after `timeout` seconds."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
+            tail = _log_tail(log)
             raise RuntimeError(
-                "Chromium exited before opening its debugging port "
-                "(profile already open in another Chromium window?)"
+                f"Chromium exited (code {proc.poll()}) before opening its debugging port "
+                "(profile locked by another Chromium? if none is running, delete "
+                f"{profile or '<profile>'}/Singleton*)"
+                + (f". Chromium said: {tail}" if tail else "")
             )
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
@@ -239,15 +310,19 @@ def _launch_unautomated(
     else:
         # A real start URL would leave contexts[0].pages empty right after connecting.
         args.append("about:blank")
-    proc = subprocess.Popen(  # noqa: S603 - fixed argv from our own Chromium binary
-        args,
-        env=browser_env(display),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    _clear_stale_profile_lock(profile)
+    log = _chromium_log_path(profile)
+    with log.open("wb") as log_file:  # the child keeps its own copy of the file handle
+        proc = subprocess.Popen(  # noqa: S603 - fixed argv from our own Chromium binary
+            args,
+            env=browser_env(display),
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
     browser = None
     try:
-        _wait_for_debug_port(proc, port, CDP_START_TIMEOUT_S)
+        _wait_for_debug_port(proc, port, CDP_START_TIMEOUT_S, profile, log)
         browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
         ctx = browser.contexts[0]
         if app_url and not ctx.pages:
@@ -352,6 +427,7 @@ class BrowserFetcher:
             self._unautomated[site] = (proc, browser)
             self._contexts[site] = ctx
             return ctx
+        _clear_stale_profile_lock(profile)
         ctx = self._playwright.chromium.launch_persistent_context(
             str(profile),
             headless=self.headless and not headed,
