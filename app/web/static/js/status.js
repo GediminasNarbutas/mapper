@@ -7,10 +7,13 @@
   const summary = document.getElementById("run-summary");
   const sourceList = document.getElementById("run-sources");
   const button = document.getElementById("btn-scrape");
+  const stopButton = document.getElementById("btn-stop-scrape");
+  const message = document.getElementById("run-message");
   const POLL_MS = 2000;
-  const KNOWN_STATUS = ["running", "pending", "ok", "blocked", "failed"];
+  const KNOWN_STATUS = ["running", "pending", "ok", "blocked", "failed", "stopped"];
 
   let polling = false;
+  let stopping = false; // a stop was sent; the run ends after its current page
 
   function badge(status) {
     const cls = KNOWN_STATUS.includes(status) ? status : "other";
@@ -147,6 +150,7 @@
       let missing = 0;
       for (;;) {
         const latest = await refresh();
+        stopButton.hidden = !(latest && latest.running);
         if ((!latest || !latest.exists) && ++missing > 5) break;
         if (latest && latest.exists && !latest.running) break;
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
@@ -154,9 +158,40 @@
     } finally {
       polling = false;
       button.disabled = false;
+      stopButton.hidden = true;
+      stopButton.disabled = false;
+      if (stopping) message.textContent = "";
+      stopping = false;
       document.dispatchEvent(new Event("mapper:refresh"));
     }
   }
+
+  // "Stop scrape": asks the server to stop; the run finishes its current page first, so the
+  // button stays disabled with a hint until polling sees the run end.
+  stopButton.addEventListener("click", async () => {
+    if (!window.confirm("Stop the running scrape? Sites already finished keep their results.")) {
+      return;
+    }
+    stopButton.disabled = true;
+    try {
+      // The browser adds the Origin header to this POST, which the server's CSRF check needs.
+      const response = await fetch("/api/runs/stop", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      // 409: the run ended meanwhile; polling notices that by itself.
+      if (response.ok || response.status === 409) {
+        stopping = true;
+        message.textContent = "Stopping… (finishes the current page)";
+      } else {
+        stopButton.disabled = false;
+        message.textContent = "Could not stop the run (" + response.status + ").";
+      }
+    } catch (e) {
+      stopButton.disabled = false;
+      message.textContent = "Could not stop the run: " + e.message;
+    }
+  });
 
   // The "Scrape now" click itself is handled by scrape-menu.js (it knows what was ticked).
   // Another region was picked, or a one-region scrape was started from the activation hint.

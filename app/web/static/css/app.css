@@ -517,6 +517,7 @@ body.resizing {
 .badge.st-ok { background: rgba(48, 209, 88, 0.18); color: var(--green); }
 .badge.st-failed { background: rgba(255, 69, 58, 0.2); color: #ff6b63; }
 .badge.st-blocked { background: rgba(255, 159, 10, 0.2); color: var(--orange); }
+.badge.st-stopped { background: rgba(255, 159, 10, 0.2); color: var(--orange); }
 .badge.st-running, .badge.st-pending { background: var(--tint-soft); color: var(--tint-text); }
 
 /* The scrape menu: a small disclosure above the button, checkboxes one per line. */
@@ -558,6 +559,14 @@ body.resizing {
   margin: 0;
   color: var(--orange);
   font-size: 13px;
+}
+
+#btn-stop-scrape {
+  margin-left: 8px;
+}
+
+#btn-stop-scrape[hidden] {
+  display: none;
 }
 
 #run-message {

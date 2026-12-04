@@ -83,7 +83,7 @@ class ListingEvent:
 class SourceResult:
     name: str
     region: str | None = None  # None: region-agnostic source (one national crawl)
-    status: str = "ok"  # ok / blocked / failed
+    status: str = "ok"  # ok / blocked / failed / stopped
     found: int = 0
     new: int = 0
     updated: int = 0
@@ -96,7 +96,7 @@ class SourceResult:
 @dataclass
 class RunResult:
     run_id: int
-    status: str  # ok / partial / failed
+    status: str  # ok / partial / failed / stopped
     sources: list[SourceResult] = field(default_factory=list)
     new_in_polygon: list[ListingEvent] = field(default_factory=list)
     price_drops: list[ListingEvent] = field(default_factory=list)  # in polygon, price went down
@@ -105,10 +105,32 @@ class RunResult:
 # ---- single-flight + background start (shared by the API and the scheduler) ---------------
 
 _run_lock = threading.Lock()
+# "Stop scrape": set by the API, polled by the worker thread between jobs, pages and listings.
+# Cooperative on purpose: the thread is never killed, so browsers and the solve window close
+# through the normal finally blocks.
+_stop = threading.Event()
+STOPPED_MESSAGE = "Stopped by user"
+
+
+class RunStopped(Exception):
+    """Raised inside a job when the user asked to stop; the job is then incomplete."""
 
 
 def is_running() -> bool:
     return _run_lock.locked()
+
+
+def request_stop() -> None:
+    _stop.set()
+
+
+def stop_requested() -> bool:
+    return _stop.is_set()
+
+
+def _check_stop() -> None:
+    if _stop.is_set():
+        raise RunStopped(STOPPED_MESSAGE)
 
 
 def start_background(
@@ -122,6 +144,9 @@ def start_background(
     the enabled sources with those names (default: all enabled ones)."""
     if not _run_lock.acquire(blocking=False):
         return False
+    # Cleared here, not in the worker: a stop clicked just after the start must not be wiped
+    # by the thread getting going a moment later.
+    _stop.clear()
 
     def work() -> None:
         # Imported here: the sources package imports parsers, which tests of this module
@@ -429,7 +454,7 @@ def _with_detail(ctx: _Context, source: Source, raw: RawListing) -> RawListing:
     try:
         page = ctx.fetcher.fetch(source.name, raw.url)
         return source.parse_detail(page.html, raw)  # type: ignore[attr-defined]
-    except SiteBlocked:
+    except (SiteBlocked, RunStopped):
         raise
     except Exception as exc:  # noqa: BLE001 - one bad detail page must not sink the source
         logger.warning("detail failed source=%s id=%s error=%s", raw.source, raw.source_id, exc)
@@ -440,7 +465,28 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
     seen: set[str] = set()
     complete = True  # False when we stopped early; then "not seen" proves nothing
     ctx.details_used = 0
+    try:
+        complete = _crawl(ctx, source, res, seen)
+    except RunStopped:
+        res.found = len(seen)  # what was reached before the stop; no removals are judged
+        raise
+    res.found = len(seen)
+    if not seen:
+        # A Palanga search normally has results; none at all smells like a soft block
+        # (empty shell page, changed markup). Do not count anything as removed.
+        raise SiteBlocked("no listings found on any results page")
+    res.complete = complete
+    if complete:
+        # Scoped to this job's region (None = the whole national crawl): listings of a region
+        # that was not searched, e.g. an inactive one, are never judged by this run.
+        res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT, ctx.region)
 
+
+def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> bool:
+    """Fetch and store every results page of the job. Returns False if it ended early (page cap).
+    Raises RunStopped when the user asked to stop, checked before every page load and listing
+    (a listing may load its detail page)."""
+    complete = True
     for start_url in source.search_urls(LISTING_TYPES, ctx.region):
         url: str | None = start_url
         pages = 0
@@ -451,6 +497,7 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
                 break
             if not _on_domain(url, source.domain):
                 raise ValueError(f"refusing to fetch off-domain url {url[:200]}")
+            _check_stop()
             page = ctx.fetcher.fetch(source.name, url)
             pages += 1
             listings, next_url, raw_count = source.parse_list(page.html, page.url)
@@ -466,20 +513,11 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
             if not fresh:  # the site repeated itself (or no results): the genuine end
                 break
             for raw in fresh:
+                _check_stop()
                 seen.add(raw.source_id)
                 _process_listing(ctx, source, raw, res)
             url = next_url
-
-    res.found = len(seen)
-    if not seen:
-        # A Palanga search normally has results; none at all smells like a soft block
-        # (empty shell page, changed markup). Do not count anything as removed.
-        raise SiteBlocked("no listings found on any results page")
-    res.complete = complete
-    if complete:
-        # Scoped to this job's region (None = the whole national crawl): listings of a region
-        # that was not searched, e.g. an inactive one, are never judged by this run.
-        res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT, ctx.region)
+    return complete
 
 
 def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | None:
@@ -488,6 +526,9 @@ def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | N
     blocked_url = None
     try:
         _scrape_source(ctx, source, res)
+    except RunStopped:
+        res.status, res.error = "stopped", STOPPED_MESSAGE
+        logger.info("source stopped source=%s", source.name)
     except SiteBlocked as exc:
         res.status, res.error = "blocked", exc.reason[:ERROR_MAX_CHARS]
         blocked_url = exc.url or source.search_urls(LISTING_TYPES, ctx.region)[0]
@@ -547,7 +588,7 @@ def _solve_blocked_source(
                 vnc_password=display.vnc_password if display else "",
             )
             notifier.captcha_needed(source.name, reason)
-            outcome = captcha.registry.wait(solve)
+            outcome = captcha.registry.wait(solve, should_stop=stop_requested)
             logger.info("event=solve_finished site=%r outcome=%s", source.name, outcome)
             if outcome != "done":
                 return None
@@ -565,6 +606,8 @@ def _solve_blocked_source(
                         return None  # the solve did not help: everything stays blocked
                     break
                 outcomes.append((position, res))
+                if res.status == "stopped":
+                    break
             return outcomes
         finally:
             # Runs even when begin_solve itself failed halfway (window open, no solve yet).
@@ -572,6 +615,20 @@ def _solve_blocked_source(
                 captcha.registry.finish(solve)
             # Later runs reopen the profile the normal way (headed or not).
             ctx.fetcher.end_solve(source.name)
+
+
+def _mark_stopped(ctx: _Context, entry: _Parked, solved_positions: set[int]) -> None:
+    """After a stop, the still-blocked jobs of a parked source were not retried: record them as
+    stopped (not blocked), so the UI offers no CAPTCHA link for a solve window that is gone."""
+    for position, (_region, run_source_id, index) in enumerate(entry.jobs):
+        if position in solved_positions:
+            continue
+        res = ctx.result.sources[index]
+        if res.status != "blocked":
+            continue
+        res.status = "stopped"
+        res.error = f"{STOPPED_MESSAGE} (was blocked: {entry.reason})"[:ERROR_MAX_CHARS]
+        _record_source(ctx, run_source_id, res)
 
 
 def run_scrape(
@@ -630,6 +687,10 @@ def run_scrape(
             run_source_id = repo.create_run_source(conn, run_id, source.name, region)
             index = len(result.sources)
             result.sources.append(res)
+            if stop_requested():
+                res.status, res.error = "stopped", STOPPED_MESSAGE + " (not started)"
+                _record_source(ctx, run_source_id, res)
+                continue
             if source.name in parked:
                 res.status, res.error = "blocked", "skipped: source blocked earlier in this run"
                 _record_source(ctx, run_source_id, res)
@@ -643,6 +704,9 @@ def run_scrape(
                     source, blocked_url, res.error or "blocked", [(region, run_source_id, index)]
                 )
         for entry in parked.values():
+            if stop_requested():
+                _mark_stopped(ctx, entry, solved_positions=set())
+                continue
             if not settings.captcha_solve_enabled:
                 notifier.captcha_needed(entry.source.name, entry.reason, solve_enabled=False)
                 continue
@@ -655,6 +719,8 @@ def run_scrape(
                 _region, run_source_id, index = entry.jobs[position]
                 result.sources[index] = new_res
                 _record_source(ctx, run_source_id, new_res)
+            if stop_requested():  # released a waiting solve, or stopped the re-scrape midway
+                _mark_stopped(ctx, entry, solved_positions={p for p, _ in solved or []})
         try:
             _group_and_filter_events(conn, result)
         except Exception:  # noqa: BLE001 - a dedupe problem must not lose the run's results
@@ -664,7 +730,9 @@ def run_scrape(
         except Exception:  # noqa: BLE001 - on failure the alerts go out rather than get lost
             logger.exception("event=ignore_filter_failed")
         statuses = {s.status for s in result.sources}
-        if statuses <= {"ok"}:
+        if "stopped" in statuses:
+            result.status = "stopped"  # only when a job really was cut short (or never started)
+        elif statuses <= {"ok"}:
             result.status = "ok"
         elif "ok" in statuses:
             result.status = "partial"

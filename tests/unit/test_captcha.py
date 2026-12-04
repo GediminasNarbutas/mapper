@@ -389,3 +389,14 @@ def test_site_names_are_logged_with_repr(ws_client, caplog) -> None:
         pass
     messages = [r.getMessage() for r in caplog.records if "captcha_ws_rejected" in r.getMessage()]
     assert messages and all("\n" not in m for m in messages)
+
+
+def test_wait_returns_promptly_when_the_stop_flag_turns_on() -> None:
+    reg = SolveRegistry()
+    solve = reg.begin("site", "https://x.lt/", 3600)
+    stop = threading.Event()
+    threading.Timer(0.1, stop.set).start()
+    started = time.monotonic()
+    assert reg.wait(solve, should_stop=stop.is_set) == "cancelled"
+    assert time.monotonic() - started < 3
+    assert reg.pending() == []

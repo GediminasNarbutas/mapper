@@ -10,6 +10,14 @@ from app.scraping.runner import RunResult
 ORIGIN = {"Origin": "http://testserver"}
 
 
+@pytest.fixture(autouse=True)
+def clean_stop_flag():
+    """A stop requested in one test must never leak into the next one."""
+    runner._stop.clear()
+    yield
+    runner._stop.clear()
+
+
 @pytest.fixture
 def gate(monkeypatch: pytest.MonkeyPatch) -> dict:
     """Replace the real scrape with a fake that blocks until the test releases it."""
@@ -207,3 +215,32 @@ def test_start_background_filters_sources_by_name(settings, monkeypatch) -> None
     assert done.wait(timeout=5)
     wait_idle()
     assert seen == {"names": ["domoplius"], "regions": ["kaunas"]}
+
+
+# ---- stopping a run ---------------------------------------------------------------------------
+
+
+def test_stop_without_a_run_is_409(client, auth) -> None:
+    runner._stop.clear()
+    response = client.post("/api/runs/stop", auth=auth, headers=ORIGIN)
+    assert response.status_code == 409
+    assert not runner.stop_requested()  # nothing is left behind to stop the NEXT run
+
+
+def test_stop_while_running_is_202_and_idempotent(client, auth, gate) -> None:
+    assert post(client, auth).status_code == 202
+    assert gate["started"].wait(timeout=5)
+    assert not runner.stop_requested()
+    first = client.post("/api/runs/stop", auth=auth, headers=ORIGIN)
+    second = client.post("/api/runs/stop", auth=auth, headers=ORIGIN)
+    assert first.status_code == 202 and second.status_code == 202
+    assert runner.stop_requested()
+    assert client.get("/api/runs/latest", auth=auth).status_code in (200, 404)  # still serves
+
+
+def test_stop_requires_auth_and_same_origin(client, auth, gate) -> None:
+    assert post(client, auth).status_code == 202
+    assert gate["started"].wait(timeout=5)
+    assert client.post("/api/runs/stop", headers=ORIGIN).status_code == 401
+    assert client.post("/api/runs/stop", auth=auth).status_code == 403
+    assert not runner.stop_requested()

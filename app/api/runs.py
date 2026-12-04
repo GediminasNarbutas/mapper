@@ -73,6 +73,17 @@ def start_run(
     return {"status": "started", "regions": plan_regions, "sources": source_names}
 
 
+@router.post("/stop", status_code=202)
+def stop_run(request: Request) -> Any:
+    """Ask the running scrape to stop. It finishes the page it is loading, closes its browsers
+    normally and the run is recorded as stopped. 409 if nothing is running. Asking again while it
+    is stopping is harmless."""
+    if not runner.is_running():
+        return JSONResponse(status_code=409, content={"detail": "No run is in progress"})
+    runner.request_stop()
+    return {"status": "stopping"}
+
+
 def _shown_in(row: dict[str, Any], region: str) -> bool:
     """A per-region row belongs to its region; a region-agnostic row (one national crawl) is
     shown for every region the source covers."""

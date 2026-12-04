@@ -81,9 +81,14 @@ class SolveRegistry:
     def cancel(self, site: str) -> bool:
         return self._resolve(site, "cancelled")
 
-    def wait(self, solve: PendingSolve) -> str:
-        """Block until done / cancelled / the deadline passes. Returns the final outcome."""
+    def wait(self, solve: PendingSolve, should_stop: Callable[[], bool] | None = None) -> str:
+        """Block until done / cancelled / the deadline passes. Returns the final outcome.
+        `should_stop` (the run's "Stop scrape" flag) is polled like the deadline: when it turns
+        true the solve is cancelled, so a waiting run ends within ~_POLL_S."""
         while not solve._event.is_set():
+            if should_stop is not None and should_stop():
+                self._resolve(solve.site, "cancelled")
+                break
             remaining = solve.deadline - self._clock()
             if remaining <= 0:
                 self._resolve(solve.site, "timeout")
