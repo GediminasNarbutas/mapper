@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from app.scraping.base import RawListing
+from app.scraping.base import NoResults, RawListing
 from app.scraping.sources.aruodas import SOURCE
 
 FIXTURES = Path(__file__).parent / "fixtures" / "aruodas"
@@ -268,3 +268,20 @@ def test_ad_links_on_foreign_or_non_https_hosts_are_rejected(href: str) -> None:
     from app.scraping.sources.aruodas import _ad_of
 
     assert _ad_of(href) is None
+
+
+def test_no_results_page_raises_no_results() -> None:
+    # Saved from a real run (Neringa has no land ads): the results list is replaced by the
+    # "Skelbimų pagal Jūsų paieškos kriterijus neradome" block. That is an empty search, not a
+    # markup change or a block.
+    with pytest.raises(NoResults):
+        SOURCE.parse_list(load("list_sklypai_neringa_empty.html"), f"{BASE}/sklypai/neringoje/")
+
+
+def test_empty_block_without_the_no_results_title_still_raises_value_error() -> None:
+    html = (
+        '<html><body><div class="ar-empty">'
+        '<h2 class="ar-empty__title">Klaida</h2></div></body></html>'
+    )
+    with pytest.raises(ValueError):
+        SOURCE.parse_list(html, f"{BASE}/sklypai/neringoje/")

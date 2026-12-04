@@ -42,6 +42,9 @@ reads it (the rest of a detail page holds seller names and phones, which are nev
 
 source_id is the site's `<category>-<id>` pair ("1-3346517": 1 flats, 2 houses, 11 land) because the
 numeric ids are per category and could collide across types.
+
+An empty search (e.g. Neringa land) has no results list; instead a `.ar-empty` block titled
+"Skelbimų pagal Jūsų paieškos kriterijus neradome". parse_list raises NoResults for it.
 """
 
 import dataclasses
@@ -52,7 +55,7 @@ from bs4 import BeautifulSoup, Tag
 
 from app.core.regions import REGIONS, in_any_box
 from app.core.urls import is_https_on_domain
-from app.scraping.base import ListingType, RawListing
+from app.scraping.base import ListingType, NoResults, RawListing
 
 DOMAIN = "aruodas.lt"
 BASE = f"https://www.{DOMAIN}"
@@ -240,6 +243,14 @@ def _next_url(soup: BeautifulSoup, kind: ListingType, region: str, current: int)
     return None
 
 
+def _is_no_results_page(soup: BeautifulSoup) -> bool:
+    """aruodas's own "nothing found" block, which replaces the results list when a search is
+    empty (seen 2026-12-04 for Neringa land). Matched on the block's class AND its title text, so
+    a block page or a redesign never passes for an empty search."""
+    title = soup.select_one(".ar-empty .ar-empty__title")
+    return title is not None and "neradome" in title.get_text(" ", strip=True).lower()
+
+
 class Aruodas:
     name = "aruodas"
     domain = DOMAIN
@@ -259,6 +270,8 @@ class Aruodas:
         kind, region, current = _page_kind_and_number(page_url)
         town = REGIONS[region].town
         if soup.select_one(".list-search-v2") is None:
+            if _is_no_results_page(soup):
+                raise NoResults(f"aruodas.lt has no ads for {page_url[:200]}")
             raise ValueError(
                 "aruodas.lt page has no results list (markup changed, blocked, or a "
                 "no-results page we do not recognise yet)"
