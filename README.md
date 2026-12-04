@@ -125,7 +125,7 @@ uv run pytest
 - API: `GET /api/regions`, `GET|PUT /api/regions/selected` (`{"region": "kaunas"}`),
   `PUT /api/regions/{key}/active` (`{"active": true}`, 409 for the last active region), a
   `region` query parameter on `/api/area*`, `/api/listings`, `/api/runs/latest` and
-  `POST /api/runs?region=kaunas` (scrape one active region).
+  `POST /api/runs?regions=kaunas,palanga&sources=domoplius` (scrape the chosen regions, active or not, and sources; both optional).
 
 ## Sources
 

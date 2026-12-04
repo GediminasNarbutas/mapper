@@ -1,13 +1,12 @@
-// Scrape status panel: last run, per-site result, "Scrape now" (polls until the run is over,
-// then asks for the listings to be reloaded). Error texts come from scraped pages or network
-// failures, so they are shown with textContent only.
+// Scrape status panel: last run, per-site result, and polling while a run is in progress
+// (started by scrape-menu.js or the region hint), then asks for the listings to be reloaded.
+// Error texts come from scraped pages or network failures, so they are shown with textContent only.
 (function () {
   const fmt = window.mapperFormat;
   const el = fmt.el;
   const summary = document.getElementById("run-summary");
   const sourceList = document.getElementById("run-sources");
   const button = document.getElementById("btn-scrape");
-  const message = document.getElementById("run-message");
   const POLL_MS = 2000;
   const KNOWN_STATUS = ["running", "pending", "ok", "blocked", "failed"];
 
@@ -58,19 +57,28 @@
     for (const row of run.sources) sourceList.appendChild(renderSource(row));
   }
 
-  // Returns the latest run (with its `running` flag) or null when there is none.
-  async function fetchLatest() {
-    // Asking the list first (on every call, since a run started a moment ago may not have its
-    // row yet) keeps the console clean: 404s are logged as errors by the browser.
-    // Only runs that scraped the region on screen count; the rows shown are that region's own.
-    const region = "region=" + encodeURIComponent(window.mapperRegion.current);
-    const list = await fetch("/api/runs?limit=1&" + region, { credentials: "same-origin" });
-    if (!list.ok) throw new Error("Request failed (" + list.status + ")");
-    if ((await list.json()).length === 0) return null;
-    const response = await fetch("/api/runs/latest?" + region, { credentials: "same-origin" });
+  async function getJson(path) {
+    const response = await fetch(path, { credentials: "same-origin" });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error("Request failed (" + response.status + ")");
     return response.json();
+  }
+
+  // What to show and whether a run is going on: { shown, running, exists }.
+  //   shown   - the newest run that scraped the region on screen (null if none), with its rows;
+  //   running - is ANY run in progress; decided from the newest run of all regions, because a
+  //             run for another region (started from the scrape menu) must keep polling alive;
+  //   exists  - is there any run row at all (a run started a moment ago may not have one yet).
+  async function fetchLatest() {
+    // Asking the list first (on every call) keeps the console clean: 404s are logged as errors
+    // by the browser.
+    const everywhere = await getJson("/api/runs?limit=1");
+    if (everywhere.length === 0) return { shown: null, running: false, exists: false };
+    const region = "region=" + encodeURIComponent(window.mapperRegion.current);
+    const scoped = await getJson("/api/runs?limit=1&" + region);
+    const shown = scoped.length === 0 ? null : await getJson("/api/runs/latest?" + region);
+    const running = shown ? shown.running : (await getJson("/api/runs/latest")).running;
+    return { shown, running, exists: true };
   }
 
   // Which build is running: version and short commit, visible under the scrape button; the
@@ -119,9 +127,9 @@
   async function refresh() {
     refreshBanner();
     try {
-      const run = await fetchLatest();
-      render(run);
-      return run;
+      const latest = await fetchLatest();
+      render(latest.shown);
+      return latest;
     } catch (e) {
       summary.textContent = "Could not load run status: " + e.message;
       return null;
@@ -138,9 +146,9 @@
       // run is retried a few times instead of ending the polling (and with it the banner).
       let missing = 0;
       for (;;) {
-        const run = await refresh();
-        if (!run && ++missing > 5) break;
-        if (run && !run.running) break;
+        const latest = await refresh();
+        if ((!latest || !latest.exists) && ++missing > 5) break;
+        if (latest && latest.exists && !latest.running) break;
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       }
     } finally {
@@ -150,27 +158,7 @@
     }
   }
 
-  button.addEventListener("click", async () => {
-    message.textContent = "";
-    button.disabled = true;
-    try {
-      // The browser adds the Origin header to this POST, which the server's CSRF check needs.
-      const response = await fetch("/api/runs", { method: "POST", credentials: "same-origin" });
-      if (response.status === 409) {
-        message.textContent = "A run is already in progress.";
-      } else if (!response.ok) {
-        message.textContent = "Could not start the run (" + response.status + ").";
-        button.disabled = false;
-        return;
-      }
-    } catch (e) {
-      message.textContent = "Could not start the run: " + e.message;
-      button.disabled = false;
-      return;
-    }
-    pollUntilDone();
-  });
-
+  // The "Scrape now" click itself is handled by scrape-menu.js (it knows what was ticked).
   // Another region was picked, or a one-region scrape was started from the activation hint.
   document.addEventListener("mapper:region-changed", refresh);
   document.addEventListener("mapper:scrape-started", pollUntilDone);
@@ -178,8 +166,8 @@
   showVersion();
   window.mapperRegion.ready
     .then(refresh)
-    .then((run) => {
-      if (run && run.running) pollUntilDone();
+    .then((latest) => {
+      if (latest && latest.running) pollUntilDone();
     })
     .catch(() => {});
 })();

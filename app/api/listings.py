@@ -195,7 +195,11 @@ def set_price_alerts(
 
 @router.get("/sources")
 def list_sources(request: Request) -> list[dict[str, Any]]:
-    enabled = {s.name for s in enabled_sources(request.app.state.settings)}
+    enabled_list = enabled_sources(request.app.state.settings)
+    enabled = {s.name for s in enabled_list}
+    # Enabled sources outside the registry (only the e2e fake-block hook) must be listed too:
+    # the scrape menu offers exactly this list.
+    known = {**ALL_SOURCES, **{s.name: s for s in enabled_list}}
     return [
         {
             "name": s.name,
@@ -204,5 +208,5 @@ def list_sources(request: Request) -> list[dict[str, Any]]:
             "regions": sorted(s.regions),
             "region_agnostic": bool(getattr(s, "region_agnostic", False)),
         }
-        for s in ALL_SOURCES.values()
+        for s in known.values()
     ]

@@ -111,9 +111,15 @@ def is_running() -> bool:
     return _run_lock.locked()
 
 
-def start_background(settings: Settings, trigger: str, regions: list[str] | None = None) -> bool:
+def start_background(
+    settings: Settings,
+    trigger: str,
+    regions: list[str] | None = None,
+    sources: list[str] | None = None,
+) -> bool:
     """Start a run in a new worker thread. False if one is already running (single flight).
-    `regions` restricts the run to those regions (default: every active region)."""
+    `regions` restricts the run to those regions (default: every active region), `sources` to
+    the enabled sources with those names (default: all enabled ones)."""
     if not _run_lock.acquire(blocking=False):
         return False
 
@@ -123,7 +129,8 @@ def start_background(settings: Settings, trigger: str, regions: list[str] | None
         from app.scraping.sources import enabled_sources
 
         try:
-            run_scrape(settings, enabled_sources(settings), trigger, regions=regions)
+            chosen = [s for s in enabled_sources(settings) if sources is None or s.name in sources]
+            run_scrape(settings, chosen, trigger, regions=regions)
         except Exception:
             logger.exception("scrape run crashed")
         finally:
@@ -131,6 +138,20 @@ def start_background(settings: Settings, trigger: str, regions: list[str] | None
 
     threading.Thread(target=work, name="scrape-run", daemon=True).start()
     return True
+
+
+def plan_jobs(sources: list[Source], regions: list[str]) -> list[tuple[Source, str | None]]:
+    """The (source, region) jobs a run does: sources outermost so one site's pages stay together
+    and the per-site rate limit is shared. A region-agnostic source is ONE job with region None,
+    however many regions are asked for. Pure, so the API can tell an empty plan beforehand."""
+    jobs: list[tuple[Source, str | None]] = []
+    for source in sources:
+        if getattr(source, "region_agnostic", False):
+            if any(r in source.regions for r in regions):
+                jobs.append((source, None))
+        else:
+            jobs.extend((source, r) for r in regions if r in source.regions)
+    return jobs
 
 
 # ---- helpers -------------------------------------------------------------------------------
@@ -600,15 +621,7 @@ def run_scrape(
         active = regions if regions is not None else db_active
         ctx = _Context(settings, conn, fetcher, geocoder, http, result, active=set(db_active))
         logger.info("event=run_plan regions=%s", ",".join(active))
-        # (source, region) jobs, sources outermost so one site's pages stay together and the
-        # per-site rate limit is shared. A region-agnostic source is ONE job with region None.
-        jobs: list[tuple[Source, str | None]] = []
-        for source in sources:
-            if getattr(source, "region_agnostic", False):
-                if any(r in source.regions for r in active):
-                    jobs.append((source, None))
-            else:
-                jobs.extend((source, r) for r in active if r in source.regions)
+        jobs = plan_jobs(sources, active)
         # Blocked sources are parked and handled last (see _solve_blocked_source). Once a source
         # is blocked, its remaining regions are not requested again in this run.
         parked: dict[str, _Parked] = {}

@@ -18,6 +18,8 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict:
     def fake_run_scrape(settings, sources, trigger, **kw):
         state["calls"] += 1
         state["trigger"] = trigger
+        state["sources"] = [src.name for src in sources]
+        state["regions"] = kw.get("regions")
         state["started"].set()
         state["release"].wait(timeout=5)
         return RunResult(run_id=0, status="ok")
@@ -33,7 +35,10 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict:
 
 def test_post_starts_run_with_202_then_409_while_running(client, auth, gate) -> None:
     first = client.post("/api/runs", auth=auth, headers=ORIGIN)
-    assert first.status_code == 202 and first.json() == {"status": "started"}
+    assert first.status_code == 202
+    body = first.json()
+    assert body["status"] == "started" and body["regions"] == ["palanga"]  # the active ones
+    assert "domoplius" in body["sources"]
     assert gate["started"].wait(timeout=5)
     assert gate["trigger"] == "manual"
 
@@ -97,3 +102,108 @@ def test_list_is_newest_first_and_respects_limit(client, auth) -> None:
     assert [r["id"] for r in listed] == [ids[2], ids[1]]
     assert client.get("/api/runs?limit=0", auth=auth).status_code == 422
     assert client.get("/api/runs?limit=101", auth=auth).status_code == 422
+
+
+# ---- choosing regions and sources (A1) -------------------------------------------------------
+
+
+def post(client: TestClient, auth, query: str = ""):
+    return client.post("/api/runs" + query, auth=auth, headers=ORIGIN)
+
+
+def wait_idle() -> None:
+    for _ in range(100):
+        if not runner.is_running():
+            return
+        threading.Event().wait(0.02)
+
+
+def test_regions_and_sources_are_passed_to_the_run(client, auth, gate) -> None:
+    response = post(client, auth, "?regions=kaunas,palanga,kaunas&sources=kampas,domoplius")
+    assert response.status_code == 202
+    assert response.json() == {
+        "status": "started",
+        "regions": ["kaunas", "palanga"],  # de-duplicated, in the order given
+        "sources": ["domoplius", "kampas"],  # in the enabled-sources order
+    }
+    assert gate["started"].wait(timeout=5)
+    assert gate["regions"] == ["kaunas", "palanga"]
+    assert gate["sources"] == ["domoplius", "kampas"]
+
+
+def test_inactive_region_may_be_scraped_one_off(client, auth, gate) -> None:
+    assert "kaunas" not in repo.active_regions(client.app.state.db)
+    assert post(client, auth, "?regions=kaunas&sources=domoplius").status_code == 202
+    assert gate["started"].wait(timeout=5)
+    assert gate["regions"] == ["kaunas"]
+    # It did not become active by being scraped once.
+    assert "kaunas" not in repo.active_regions(client.app.state.db)
+
+
+def test_legacy_region_parameter_means_regions(client, auth, gate) -> None:
+    response = post(client, auth, "?region=palanga")
+    assert response.status_code == 202 and response.json()["regions"] == ["palanga"]
+    assert gate["started"].wait(timeout=5)
+    assert gate["regions"] == ["palanga"]
+
+
+def test_region_and_regions_together_is_422(client, auth, gate) -> None:
+    assert post(client, auth, "?region=palanga&regions=kaunas").status_code == 422
+    assert gate["calls"] == 0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "?regions=mars",
+        "?region=mars",
+        "?regions=palanga,mars",
+        "?regions=",  # asked for nothing
+        "?sources=nosuchsite",
+        "?sources=",
+        "?regions=palanga&sources=domoplius,nosuchsite",
+        "?regions=" + "palanga," * 40,  # over the length cap
+    ],
+)
+def test_bad_choices_are_422_and_start_nothing(client, auth, gate, query) -> None:
+    assert post(client, auth, query).status_code == 422
+    assert gate["calls"] == 0 and not runner.is_running()
+
+
+def test_empty_job_plan_is_422(client, auth, gate, monkeypatch) -> None:
+    class Nowhere:
+        name, domain, regions = "nowhere", "nowhere.lt", frozenset({"vilnius"})
+
+    monkeypatch.setattr("app.api.runs.enabled_sources", lambda settings: [Nowhere()])
+    response = post(client, auth, "?regions=palanga")
+    assert response.status_code == 422
+    assert "covers" in response.json()["detail"]
+    assert gate["calls"] == 0 and not runner.is_running()
+
+
+def test_choices_are_checked_before_the_single_flight_lock(client, auth, gate) -> None:
+    assert post(client, auth).status_code == 202
+    assert gate["started"].wait(timeout=5)
+    assert post(client, auth, "?regions=mars").status_code == 422  # not 409
+    assert post(client, auth, "?regions=kaunas").status_code == 409
+
+
+def test_choosing_still_needs_same_origin(client, auth, gate) -> None:
+    response = client.post("/api/runs?regions=kaunas", auth=auth)
+    assert response.status_code == 403 and gate["calls"] == 0
+
+
+def test_start_background_filters_sources_by_name(settings, monkeypatch) -> None:
+    seen: dict = {}
+    done = threading.Event()
+
+    def fake_run_scrape(settings, sources, trigger, **kw):
+        seen["names"] = [s.name for s in sources]
+        seen["regions"] = kw.get("regions")
+        done.set()
+
+    monkeypatch.setattr(runner, "run_scrape", fake_run_scrape)
+    assert runner.start_background(settings, "manual", ["kaunas"], ["domoplius"])
+    assert done.wait(timeout=5)
+    wait_idle()
+    assert seen == {"names": ["domoplius"], "regions": ["kaunas"]}

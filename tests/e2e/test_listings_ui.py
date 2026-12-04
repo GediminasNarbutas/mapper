@@ -277,7 +277,7 @@ def test_status_panel_shows_last_run(page: Page, server: str, dialogs: list[str]
 def test_scrape_now_handles_409(page: Page, server: str, dialogs: list[str]) -> None:
     # The real scraper must never run in a test, so the POST is answered by the test itself.
     page.route(
-        "**/api/runs",
+        "**/api/runs?*",  # "Scrape now" always sends the ticked regions as a query
         lambda route: (
             route.fulfill(status=409, content_type="application/json", body='{"detail":"busy"}')
             if route.request.method == "POST"

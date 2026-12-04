@@ -211,15 +211,15 @@ def test_start_run_for_one_region(client, auth, monkeypatch) -> None:
     started: list = []
     monkeypatch.setattr(
         "app.api.runs.runner.start_background",
-        lambda settings, trigger, regions=None: started.append(regions) or True,
+        lambda settings, trigger, regions=None, sources=None: started.append(regions) or True,
     )
     assert client.post("/api/runs", auth=auth, headers=SAME_ORIGIN).status_code == 202
     assert (
         client.post("/api/runs?region=palanga", auth=auth, headers=SAME_ORIGIN).status_code == 202
     )
-    assert started == [None, ["palanga"]]
-    # Not active -> 409; unknown -> 422.
-    assert client.post("/api/runs?region=kaunas", auth=auth, headers=SAME_ORIGIN).status_code == 409
+    # A region that is not active may be scraped one-off; unknown -> 422.
+    assert client.post("/api/runs?region=kaunas", auth=auth, headers=SAME_ORIGIN).status_code == 202
+    assert started == [None, ["palanga"], ["kaunas"]]
     assert client.post("/api/runs?region=mars", auth=auth, headers=SAME_ORIGIN).status_code == 422
 
 
