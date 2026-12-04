@@ -259,7 +259,10 @@ class Aruodas:
         kind, region, current = _page_kind_and_number(page_url)
         town = REGIONS[region].town
         if soup.select_one(".list-search-v2") is None:
-            raise ValueError("aruodas.lt page has no results list (markup changed or blocked)")
+            raise ValueError(
+                "aruodas.lt page has no results list (markup changed, blocked, or a "
+                "no-results page we do not recognise yet)"
+            )
         listings: dict[str, RawListing] = {}
         raw = 0
         for row in soup.select("div.list-row-v2"):

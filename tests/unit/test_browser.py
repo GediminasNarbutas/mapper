@@ -1529,3 +1529,41 @@ def test_close_site_stops_only_that_sites_browser(tmp_path, monkeypatch) -> None
     fetcher.close_site("never-opened")  # no error
     fetcher._context("aruodas")  # reopened on demand
     assert len(h.popen_calls) == 2
+
+
+# ---- parse-failure snapshots -----------------------------------------------------------------
+
+
+def test_save_parse_failure_writes_html_and_json_sidecar(tmp_path) -> None:
+    import json
+
+    fetcher = BrowserFetcher(tmp_path / "browser")
+    rel = fetcher.save_parse_failure(
+        "aruodas", "https://www.aruodas.lt/x", "<html><title>Hi</title></html>",
+        "ValueError: no results list", "neringa", final_url="https://www.aruodas.lt/y",
+    )  # fmt: skip
+    assert rel.startswith("debug/aruodas/") and rel.endswith("-parse-error.html")
+    html_file = tmp_path / rel
+    assert html_file.read_text(encoding="utf-8") == "<html><title>Hi</title></html>"
+    meta = json.loads(html_file.with_suffix(".json").read_text(encoding="utf-8"))
+    assert meta["site"] == "aruodas" and meta["region"] == "neringa"
+    assert meta["page_url"] == "https://www.aruodas.lt/x" and meta["final_url"].endswith("/y")
+    assert meta["error"] == "ValueError: no results list" and meta["saved_at"]
+
+
+def test_save_parse_failure_prunes_old_snapshots(tmp_path, monkeypatch) -> None:
+    from app.scraping import browser
+
+    monkeypatch.setattr(browser, "SNAPSHOT_KEEP", 2)
+    stamps = iter(f"20261204T00000000{n}Z" for n in range(4))  # same-millisecond names collide
+    monkeypatch.setattr(browser, "_utc_stamp", lambda: next(stamps))
+    fetcher = BrowserFetcher(tmp_path / "browser")
+    for _ in range(4):
+        fetcher.save_parse_failure("rinka", "u", "<p>x</p>", "e")
+    assert len(list((tmp_path / "debug" / "rinka").glob("*.html"))) == 2
+
+
+def test_save_parse_failure_never_raises_on_an_unwritable_folder(tmp_path) -> None:
+    fetcher = BrowserFetcher(tmp_path / "browser")
+    (tmp_path / "debug").write_text("a file where the folder should be")
+    assert fetcher.save_parse_failure("rinka", "u", "<p>x</p>", "e") == ""

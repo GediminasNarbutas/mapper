@@ -60,6 +60,9 @@ class FakeBlockFetcher:
         if self._real is not None:
             self._real.begin_solve(site, url, display)
 
+    def save_parse_failure(self, *args: Any, **kwargs: Any) -> str:
+        return ""  # nothing is ever parsed from this fake
+
     def solve_check(self, site: str) -> str | None:
         return None
 

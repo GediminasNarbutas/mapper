@@ -106,6 +106,12 @@ klaipeda, siauliai, panevezys). A source declares what it can search and returns
   plot in ares (1 are = 100 m2; convert hectares) as floats.
 - `thumbnail_url` should be the site's thumbnail-sized image (the runner downloads it as-is, max
   2 MB, `image/*` only; there is no image resizing).
+- `parse_list` raises `app.scraping.base.NoResults` when, and only when, the site's own page
+  positively says the search has no results (a "nothing found" notice, as rinka shows for a city
+  without ads in a category). The runner logs `event=no_results` and treats it as a legitimate
+  empty result; if every start URL of a job says so the job is ok with 0 found. Never raise it for
+  an empty or unrecognised page: that must stay a ValueError (markup changed) or an empty cards
+  list, which the runner reads as a possible soft block.
 - `parse_list` returns `(listings, next_url, raw_count)`. `raw_count` is the number of listing
   cards the page showed before the parser dropped any (sold, rented, no id). It raises (for
   example `ValueError`) when the page has no results data at all. The run records the source as

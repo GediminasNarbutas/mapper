@@ -1097,6 +1097,43 @@ class BrowserFetcher:
             logger.warning("event=debug_snapshot_failed site=%s", site, exc_info=True)
             return ""
 
+    def save_parse_failure(
+        self,
+        site: str,
+        url: str,
+        html: str,
+        error: str,
+        region: str | None = None,
+        final_url: str | None = None,
+    ) -> str:
+        """Save the page a parser could not read as <debug_dir>/<site>/<UTC time>-parse-error.html
+        with a .json sidecar (site, urls, error, region, time), so a "markup changed" failure can
+        be diagnosed afterwards. Needs no live page. Returns the path relative to the data folder,
+        or "" on any problem: never raises, it must not mask the parse error being reported."""
+        try:
+            folder = self.debug_dir / site
+            folder.mkdir(parents=True, exist_ok=True)
+            stem = f"{_utc_stamp()}-parse-error"
+            meta = {
+                "saved_at": datetime.now(UTC).isoformat(),
+                "site": site,
+                "page_url": url,
+                "final_url": final_url,
+                "region": region,
+                "error": error[:2000],
+                "html_len": len(html),
+                "title": _html_title(html),
+            }
+            (folder / f"{stem}.html").write_text(html, encoding="utf-8")
+            (folder / f"{stem}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            _prune_snapshots(folder, SNAPSHOT_KEEP)
+            return f"{self.debug_dir.name}/{site}/{stem}.html"
+        except Exception:  # noqa: BLE001 - debugging aid only
+            logger.warning(
+                "event=debug_snapshot_failed site=%s kind=parse-error", site, exc_info=True
+            )
+            return ""
+
     # ---- manual CAPTCHA solve (M5) ---------------------------------------------------------
 
     def begin_solve(self, site: str, url: str, display: str | None) -> None:

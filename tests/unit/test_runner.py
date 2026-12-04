@@ -9,7 +9,7 @@ import pytest
 from app.core.regions import REGION_KEYS
 from app.db import repo
 from app.scraping import runner
-from app.scraping.base import ListingType, RawListing
+from app.scraping.base import ListingType, NoResults, RawListing
 from app.scraping.browser import FetchedPage, SiteBlocked
 from app.scraping.runner import RunResult, download_thumbnail, run_scrape
 from app.settings import Settings
@@ -791,3 +791,118 @@ def test_a_failing_close_site_does_not_fail_the_run(settings, conn) -> None:
     pages = {"https://fake.lt/search": ([raw("1")], None)}
     result = go(settings, [FakeSource("one", pages)], BadClose())
     assert result.status == "ok"
+
+
+# ---- parse failures leave a debug snapshot ----------------------------------------------------
+
+
+class BrokenParseSource(FakeSource):
+    def parse_list(self, html: str, page_url: str):
+        raise ValueError("fake.lt page has no results list (markup changed)")
+
+
+class SnapshotFetcher(FakeFetcher):
+    def __init__(self) -> None:
+        super().__init__()
+        self.saved: list[tuple] = []
+
+    def fetch(self, site: str, url: str) -> FetchedPage:
+        super().fetch(site, url)
+        return FetchedPage(url=url + "?final", status=200, html="<html>odd</html>")
+
+    def save_parse_failure(self, site, url, html, error, region=None, final_url=None) -> str:
+        self.saved.append((site, url, html, error, region, final_url))
+        return f"debug/{site}/20261204T000000000Z-parse-error.html"
+
+
+def test_parse_failure_saves_a_snapshot_and_names_it_in_the_error(settings, conn) -> None:
+    fetcher = SnapshotFetcher()
+    result = go(settings, [BrokenParseSource("fake")], fetcher=fetcher)
+    res = result.sources[0]
+    assert res.status == "failed"
+    assert res.error.endswith("snapshot debug/fake/20261204T000000000Z-parse-error.html")
+    assert "no results list" in res.error and len(res.error) <= runner.ERROR_MAX_CHARS
+    site, url, html, error, region, final_url = fetcher.saved[0]
+    assert (site, url, html) == ("fake", "https://fake.lt/search", "<html>odd</html>")
+    assert "markup changed" in error and final_url == "https://fake.lt/search?final"
+    assert region in REGION_KEYS or region is None
+
+
+def test_parse_failure_keeps_snapshot_visible_when_the_message_is_huge(settings, conn) -> None:
+    class Huge(BrokenParseSource):
+        def parse_list(self, html: str, page_url: str):
+            raise ValueError("x" * 1000)
+
+    result = go(settings, [Huge("fake")], fetcher=SnapshotFetcher())
+    error = result.sources[0].error
+    assert len(error) <= runner.ERROR_MAX_CHARS and error.endswith("parse-error.html")
+
+
+def test_parse_failure_without_snapshot_support_keeps_the_plain_error(settings, conn) -> None:
+    result = go(settings, [BrokenParseSource("fake")])  # FakeFetcher has no save_parse_failure
+    assert (
+        result.sources[0].error == "ValueError: fake.lt page has no results list (markup changed)"
+    )
+
+
+def test_parse_failure_survives_a_failing_snapshot_writer(settings, conn) -> None:
+    class Boom(SnapshotFetcher):
+        def save_parse_failure(self, *args, **kwargs) -> str:
+            raise OSError("disk full")
+
+    result = go(settings, [BrokenParseSource("fake")], fetcher=Boom())
+    assert result.sources[0].status == "failed" and "markup changed" in result.sources[0].error
+
+
+# ---- explicit "no results" pages ---------------------------------------------------------------
+
+
+class EmptyAwareSource(FakeSource):
+    """Pages marked "explicit" raise NoResults; "silent" returns no cards; others as FakeSource."""
+
+    def __init__(self, kinds: dict[str, str], pages: dict | None = None) -> None:
+        super().__init__("fake", pages=pages)
+        self.kinds = kinds
+        self.start_urls = list(kinds)
+
+    def parse_list(self, html: str, page_url: str):
+        kind = self.kinds[page_url.split("?")[0]]
+        if kind == "explicit":
+            raise NoResults("nothing found")
+        if kind == "silent":
+            return [], None, 0
+        return super().parse_list(html, page_url.split("?")[0])
+
+
+def test_all_start_urls_explicitly_empty_is_ok_with_zero_found(settings, conn) -> None:
+    source = EmptyAwareSource({"https://fake.lt/a": "explicit", "https://fake.lt/b": "explicit"})
+    fetcher = SnapshotFetcher()
+    result = go(settings, [source], fetcher=fetcher)
+    res = result.sources[0]
+    assert (res.status, res.found, res.complete) == ("ok", 0, True)
+    assert fetcher.saved == []  # a genuine empty page is no parse failure
+
+
+def test_explicit_empty_plus_silent_empty_is_still_a_soft_block(settings, conn) -> None:
+    source = EmptyAwareSource({"https://fake.lt/a": "explicit", "https://fake.lt/b": "silent"})
+    assert go(settings, [source]).sources[0].status == "blocked"
+
+
+def test_one_explicitly_empty_type_with_listings_elsewhere_is_ok(settings, conn) -> None:
+    source = EmptyAwareSource(
+        {"https://fake.lt/a": "explicit", "https://fake.lt/b": "pages"},
+        pages={"https://fake.lt/b": ([raw("1")], None)},
+    )
+    res = go(settings, [source]).sources[0]
+    assert (res.status, res.found) == ("ok", 1)
+
+
+def test_site_blocked_from_parse_list_stays_blocked(settings, conn) -> None:
+    class Blocking(FakeSource):
+        def parse_list(self, html: str, page_url: str):
+            raise SiteBlocked("challenge page")
+
+    fetcher = SnapshotFetcher()
+    res = go(settings, [Blocking("fake")], fetcher=fetcher).sources[0]
+    assert res.status == "blocked" and "challenge page" in res.error
+    assert fetcher.saved == []

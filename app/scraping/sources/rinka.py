@@ -24,6 +24,12 @@ outside `#adsBlock` with unfiltered ads; it is ignored. Cards carry no area, roo
 and street. There are no coordinates anywhere; the geocoder works from the street and settlement.
 Detail pages also hold the seller's phone and name; the parser never reads them.
 
+A region with no ads in a category gets a page WITHOUT `#adsBlock`: `section.ads-listing` holds
+`.alert` "Skelbimų nerasta." and the header says "Rasta 0 skelbimų" (fixture
+list_land_neringa_empty.html). `parse_list` raises `NoResults` for it (the runner treats that as
+a genuine empty result); any other page without `#adsBlock` still raises (markup changed or
+blocked).
+
 Wanted ads ("perku", "ieškau") and rentals that slip into a sale category are skipped by title.
 """
 
@@ -35,7 +41,7 @@ from bs4 import BeautifulSoup, Tag
 
 from app.core.regions import REGIONS
 from app.core.urls import is_https_on_domain
-from app.scraping.base import ListingType, RawListing
+from app.scraping.base import ListingType, NoResults, RawListing
 
 DOMAIN = "rinka.lt"
 BASE = f"https://www.{DOMAIN}"
@@ -139,6 +145,19 @@ def _attributes(soup: BeautifulSoup) -> dict[str, str]:
     return attrs
 
 
+def _is_no_results_page(soup: BeautifulSoup) -> bool:
+    """The site's own "nothing found" page (see module docstring), not a changed layout."""
+    section = soup.select_one("section.ads-listing")
+    if section is None:
+        return False
+    if any(
+        "skelbimų nerasta" in " ".join(a.get_text().split()).lower()
+        for a in section.select(".alert")
+    ):
+        return True
+    return re.search(r"Rasta\s+0\s+skelbim", " ".join(section.get_text().split())) is not None
+
+
 class Rinka:
     name = "rinka"
     domain = DOMAIN
@@ -157,6 +176,8 @@ class Rinka:
         soup = BeautifulSoup(html, "html.parser")
         block = soup.select_one("#adsBlock")
         if block is None:
+            if _is_no_results_page(soup):
+                raise NoResults(f"rinka.lt shows its no-results page for {page_url[:200]}")
             raise ValueError("rinka.lt page has no #adsBlock (markup changed)")
         kind = _kind_of(page_url)
         listings: dict[str, RawListing] = {}

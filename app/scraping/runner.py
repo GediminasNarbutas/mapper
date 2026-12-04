@@ -29,7 +29,7 @@ from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.db.connection import connect, migrate
 from app.scraping import captcha
-from app.scraping.base import LISTING_TYPES, RawListing, Source
+from app.scraping.base import LISTING_TYPES, NoResults, RawListing, Source
 from app.scraping.browser import BrowserFetcher, SiteBlocked
 from app.scraping.display import virtual_display
 from app.scraping.geocode import USER_AGENT, Geocoder
@@ -566,15 +566,17 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
     complete = True  # False when we stopped early; then "not seen" proves nothing
     ctx.details_used = 0
     try:
-        complete = _crawl(ctx, source, res, seen)
+        complete, all_explicit_empty = _crawl(ctx, source, res, seen)
     except RunStopped:
         res.found = len(seen)  # what was reached before the stop; no removals are judged
         raise
     res.found = len(seen)
-    if not seen:
+    if not seen and not all_explicit_empty:
         # A Palanga search normally has results; none at all smells like a soft block
         # (empty shell page, changed markup). Do not count anything as removed.
         raise SiteBlocked("no listings found on any results page")
+    # All start URLs explicitly said "no results" (e.g. rinka in a region without ads): the job
+    # is fine, finds 0, and as a complete crawl it registers misses as usual.
     res.complete = complete
     if complete:
         # Scoped to this job's region (None = the whole national crawl): listings of a region
@@ -582,12 +584,42 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
         res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT, ctx.region)
 
 
-def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> bool:
-    """Fetch and store every results page of the job. Returns False if it ended early (page cap).
+def _parse_failure(ctx: _Context, source: Source, url: str, page: Any, exc: Exception) -> Exception:
+    """Save the page the parser choked on (the fetcher may not support it: tests) and return the
+    exception to raise instead: a ValueError whose message ends in the snapshot path, which
+    must stay visible under ERROR_MAX_CHARS, so the original message is what gets shortened."""
+    snapshot = ""
+    save = getattr(ctx.fetcher, "save_parse_failure", None)
+    if save is not None:
+        try:
+            snapshot = save(
+                source.name, url, page.html, _short_error(exc), ctx.region, final_url=page.url
+            )
+        except Exception:  # noqa: BLE001 - best effort, never mask the parse error
+            logger.warning("event=debug_snapshot_failed site=%s", source.name, exc_info=True)
+    # %r on scraped values: a URL could carry CR/LF to forge log lines.
+    logger.error(
+        "event=parse_failed site=%s url=%r error=%r snapshot=%s",
+        source.name, url, str(exc)[:500], snapshot or "none",
+    )  # fmt: skip
+    if not snapshot:
+        return exc
+    note = f" — snapshot {snapshot}"
+    text = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
+    room = ERROR_MAX_CHARS - len("ValueError: ") - len(note)
+    return ValueError(f"{text[: max(room, 0)]}{note}")
+
+
+def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> tuple[bool, bool]:
+    """Fetch and store every results page of the job. Returns (complete, all_explicit_empty):
+    complete is False if it ended early (page cap); all_explicit_empty is True when every start
+    URL ended on the site's own "no results" page (NoResults), so finding nothing is genuine.
     Raises RunStopped when the user asked to stop, checked before every page load and listing
     (a listing may load its detail page)."""
     complete = True
-    for start_url in source.search_urls(LISTING_TYPES, ctx.region):
+    start_urls = source.search_urls(LISTING_TYPES, ctx.region)
+    explicit_empty = 0
+    for start_url in start_urls:
         url: str | None = start_url
         pages = 0
         while url:
@@ -602,7 +634,16 @@ def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> 
             page = ctx.fetcher.fetch(source.name, url)
             pages += 1
             progress.page(pages, ctx.settings.max_pages_for(ctx.region))
-            listings, next_url, raw_count = source.parse_list(page.html, page.url)
+            try:
+                listings, next_url, raw_count = source.parse_list(page.html, page.url)
+            except NoResults:
+                logger.info("event=no_results site=%s url=%r", source.name, url)
+                explicit_empty += 1
+                break
+            except (SiteBlocked, RunStopped):
+                raise
+            except Exception as exc:  # noqa: BLE001 - re-raised with the snapshot named
+                raise _parse_failure(ctx, source, url, page, exc) from exc
             if raw_count == 0 and next_url:
                 # The site says more pages follow, yet this one shows no cards at all: a soft
                 # block or changed markup. Stopping quietly would pass a truncated crawl off
@@ -620,7 +661,7 @@ def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> 
                 _process_listing(ctx, source, raw, res)
                 progress.listings(len(seen))
             url = next_url
-    return complete
+    return complete, bool(start_urls) and explicit_empty == len(start_urls)
 
 
 def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | None:

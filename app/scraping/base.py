@@ -4,6 +4,15 @@
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+
+class NoResults(Exception):
+    """Raised by `Source.parse_list` when the site's OWN page says this search has no results
+    (e.g. a "nothing found" notice). Not a block and not a markup change: the runner treats it as
+    a legitimate empty result. Raise it only for a page you positively recognise; an empty or
+    unrecognised page must still raise ValueError (or return no cards), so a soft block is
+    never mistaken for "no ads"."""
+
+
 ListingType = Literal["apartment", "house", "land"]
 LISTING_TYPES: tuple[ListingType, ...] = ("apartment", "house", "land")
 
