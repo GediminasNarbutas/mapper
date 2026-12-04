@@ -130,7 +130,7 @@ Planned by Fable (read-only analysis of feat/v2 at 6c34315). Tasks and user deci
   | Source | District URL | Verification |
   |---|---|---|
   | aruodas | `/butai/kauno-rajone/`, `/butai/vilniaus-rajone/` (+ namai, sklypai); `_LIST_PATH` slug `[a-z]+` → `[a-z-]+` | confirmed by the user in a browser |
-  | skelbiu | extra URL per `cities=<id>` | `None` placeholders until the user supplies ids |
+  | skelbiu | extra URL per `cities=<id>`: Kauno r. `63`, Vilniaus r. `466` | supplied by the user 2026-12-04 (from their own browser search URLs) |
   | domoplius | district slug in the same path form | one live load |
   | kampas | `/butai-<district locative>` | one live load |
   | capital | `<…-r-sav>` path; `_address` branch (no "<City> m.") | one live load |
@@ -147,6 +147,33 @@ Planned by Fable (read-only analysis of feat/v2 at 6c34315). Tasks and user deci
 - Risks: about double the page loads for these regions (cap is per start URL; see
   `SCRAPE_MAX_PAGES_KAUNAS`); aruodas/skelbiu district card layouts unverified until a solved-session
   fixture; the first district run may produce many new-listing alerts.
+
+## C1. Link check: dead or sold listings (user request 2026-12-04)
+User decisions (2026-12-04): a dead link gets the existing ignore flag (if not set yet) AND is marked
+removed; scope is "missing + weekly rotation".
+- Migration: `listings.link_checked_at TEXT`, `listings.gone_reason TEXT` (why the check removed it).
+- When: per source, after its search jobs in a run, only if that source was not blocked in this run.
+  Candidates (active = `removed_at IS NULL`, regions scraped in this run, ignored ones included):
+  (a) listings missing from this run's successful search results, then (b) up to
+  `SCRAPE_LINK_CHECKS` (default 20) per source of the longest-unchecked listings whose
+  `link_checked_at` is NULL or older than 7 days. Both share the per-site rate limiter; (a) is capped
+  too (default 40) so a markup break cannot trigger hundreds of loads. The Stop button and progress
+  bar cover this phase ("checking links").
+- Verdict (one page load each, through the normal fetcher): gone when HTTP 404/410; when the final
+  URL is no longer that listing's detail page (redirect to a list or home page: per-source check of
+  the source_id in the final URL); or when the page shows an "ended" marker: per-source optional
+  `Source.listing_gone(html) -> str | None`, plus generic Lithuanian markers matched only in the
+  title/h1/notice elements (never the description): "skelbimas nebegalioja", "neaktyvus",
+  "pasibaigęs", "parduota/parduotas", "išnuomota". A block stops the check for that site (no verdicts);
+  other errors give no verdict. Every check logs `event=link_check site= id= verdict= reason=`.
+- Action on gone: `price_alerts_ignored_at = COALESCE(price_alerts_ignored_at, now)`,
+  `removed_at = now`, `gone_reason`, `link_checked_at = now`; regroup the region. Reappearing in a
+  search clears `removed_at` as today (the ignore stays). Alive: only `link_checked_at = now`.
+- UI: the removed list shows `gone_reason`; the run summary counts "links gone".
+- Tests: verdict function per source with redacted "expired" fixtures where one can be captured
+  (one live load of a listing the DB already marked removed), generic markers, redirect detection,
+  candidate selection (missing first, rotation, caps, blocked site skipped), repo action, runner
+  integration with a fake fetcher.
 
 ## Build order
 1. Build-version change landed (6c34315).
