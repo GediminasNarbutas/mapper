@@ -9,15 +9,26 @@
   const button = document.getElementById("btn-scrape");
   const stopButton = document.getElementById("btn-stop-scrape");
   const message = document.getElementById("run-message");
+  const progressBox = document.getElementById("run-progress");
+  const progressBar = document.getElementById("run-progress-bar");
+  const progressText = document.getElementById("run-progress-text");
   const POLL_MS = 2000;
   const KNOWN_STATUS = ["running", "pending", "ok", "blocked", "failed", "stopped"];
 
   let polling = false;
   let stopping = false; // a stop was sent; the run ends after its current page
 
+  // Shown instead of the raw status for the two in-flight states.
+  const STATUS_LABEL = { pending: "waiting", running: "scraping…" };
+
   function badge(status) {
     const cls = KNOWN_STATUS.includes(status) ? status : "other";
-    return el("span", "badge st-" + cls, status);
+    return el("span", "badge st-" + cls, STATUS_LABEL[status] || status);
+  }
+
+  function regionName(key) {
+    const known = window.mapperRegion.regions.find((r) => r.key === key);
+    return known ? known.name : key;
   }
 
   // `pending` = sites whose solve window is open right now (GET /api/captcha), `running` = is
@@ -26,8 +37,12 @@
   function renderSource(row, pending, running) {
     const item = el("li", "run-source");
     const head = el("div", "run-source-head");
-    head.append(el("strong", "", row.source), " ", badge(row.status));
+    head.append(el("strong", "", row.source));
+    if (row.region) head.append(" ", el("span", "run-region", regionName(row.region)));
+    head.append(" ", badge(row.status));
     item.appendChild(head);
+    // A job that has not finished has no counts yet (the live numbers are in the progress line).
+    if (row.status === "pending" || row.status === "running") return item;
     item.appendChild(
       el(
         "div",
@@ -52,21 +67,76 @@
     return item;
   }
 
-  function render(run, pending) {
+  // The bar and the line under the summary while a run is going. `progress` is the server's
+  // snapshot, or null in the moment between pressing "Scrape now" and the worker's first plan.
+  function renderProgress(progress) {
+    progressBox.hidden = false;
+    if (!progress) {
+      progressBar.removeAttribute("value"); // no value = the browser's "busy" animation
+      progressText.textContent = "starting…";
+      return;
+    }
+    // The job in progress counts partly, by pages loaded of the cap (the cap is an upper bound,
+    // so this is held below a full step; the bar never goes backwards).
+    const now = progress.current;
+    const partial = now && now.max_pages ? Math.min(now.page / now.max_pages, 0.9) : 0;
+    progressBar.max = Math.max(progress.total, 1);
+    progressBar.value = Math.min(progress.done + partial, progressBar.max);
+    const parts = [];
+    if (progress.finishing) {
+      progressBar.value = progressBar.max;
+      parts.push("finishing…");
+    } else {
+      // done == total with a job current: a CAPTCHA was solved and its site is scraped again.
+      const rescrape = now && progress.done >= progress.total;
+      if (!rescrape) parts.push(progress.done + " of " + progress.total + " sources");
+      if (progress.stopping) {
+        parts.push("stopping…");
+      } else if (progress.waiting_captcha.length > 0) {
+        parts.push("waiting for CAPTCHA: " + progress.waiting_captcha.join(", "));
+      }
+      if (now && !progress.stopping) {
+        let line = (rescrape ? "re-scraping " : "now: ") + now.source;
+        if (now.region) line += " (" + regionName(now.region) + ")";
+        if (rescrape) line += " after CAPTCHA";
+        const pageText = "page " + now.page + "/" + now.max_pages;
+        if (now.page > 0 && !rescrape) line += " " + pageText;
+        parts.push(line);
+        if (now.page > 0 && rescrape) parts.push(pageText);
+        parts.push(now.listings + " listings");
+      }
+    }
+    progressText.textContent = parts.join(" · ");
+  }
+
+  // `running`: a run is in progress anywhere. `progress`: its snapshot (null until it has a plan).
+  // The run shown is the newest one that scraped the region on screen; it is not the running one
+  // when the scrape is for another region, and then it is labelled as the last run.
+  function render(run, pending, progress, running) {
     summary.replaceChildren();
     sourceList.replaceChildren();
+    progressBox.hidden = true;
+    if (running) renderProgress(progress);
     if (run === null) {
       summary.textContent = "No scrape has run for this region yet.";
       return;
     }
+    const own = running && (!progress || progress.run_id === run.id);
     const when = run.finished_at || run.started_at;
     summary.append(
-      el("span", "", (run.running ? "Started " : "Last run ") + fmt.dateTime(when) + " "),
-      badge(run.running ? "running" : run.status),
+      el("span", "", (own ? "Started " : "Last run ") + fmt.dateTime(when) + " "),
+      badge(own ? "running" : run.status),
       el("span", "run-trigger", " (" + run.trigger + ")")
     );
+    if (running && !progress) {
+      // Still the previous run: its rows would look like results of this run.
+      return;
+    }
+    if (running && !own) {
+      summary.append(el("div", "run-note", "scraping another region right now"));
+    }
     for (const row of run.sources) {
-      sourceList.appendChild(renderSource(row, pending, run.running));
+      sourceList.appendChild(renderSource(row, pending, own));
     }
   }
 
@@ -90,8 +160,8 @@
     const region = "region=" + encodeURIComponent(window.mapperRegion.current);
     const scoped = await getJson("/api/runs?limit=1&" + region);
     const shown = scoped.length === 0 ? null : await getJson("/api/runs/latest?" + region);
-    const running = shown ? shown.running : (await getJson("/api/runs/latest")).running;
-    return { shown, running, exists: true };
+    const live = shown || (await getJson("/api/runs/latest"));
+    return { shown, running: live.running, progress: live.progress, exists: true };
   }
 
   // Which build is running: version and short commit in the top bar; the hover title has the
@@ -149,7 +219,8 @@
       const latest = await fetchLatest();
       const pending = await pendingRequest;
       showBanner(pending);
-      render(latest.shown, (pending || []).map((solve) => solve.site));
+      const sites = (pending || []).map((solve) => solve.site);
+      render(latest.shown, sites, latest.progress, latest.running);
       return latest;
     } catch (e) {
       showBanner(await pendingRequest);
@@ -163,6 +234,10 @@
     if (polling) return;
     polling = true;
     button.disabled = true;
+    // Feedback at once; the first poll replaces it with real numbers.
+    progressBox.hidden = false;
+    progressBar.removeAttribute("value");
+    progressText.textContent = "starting…";
     try {
       // Right after "Scrape now" the worker may not have created its run row yet, so a missing
       // run is retried a few times instead of ending the polling (and with it the banner).

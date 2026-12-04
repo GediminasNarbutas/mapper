@@ -291,6 +291,12 @@ def mock_latest_run(page: Page, *, running: bool, error: str) -> None:
     def patch(route) -> None:  # noqa: ANN001 - playwright Route
         run = route.fetch().json()
         run["running"] = running
+        run["progress"] = (  # a running scrape reports its progress (see runner.Progress)
+            {"run_id": run["id"], "total": 2, "done": 2, "current": None,
+             "waiting_captcha": [], "stopping": False}
+            if running
+            else None
+        )  # fmt: skip
         for row in run["sources"]:
             if row["blocked"]:
                 row["error"] = error

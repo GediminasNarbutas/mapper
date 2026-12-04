@@ -107,7 +107,12 @@ def latest_run(
         runs[0]["sources"] = [r for r in runs[0]["sources"] if _shown_in(r, key)]
     # `running` is the live single-flight state: right after POST the new run row may not
     # exist yet (the worker creates it), so clients should wait for running == false.
-    return {**runs[0], "running": runner.is_running()}
+    # `progress` is None when idle, and right after a start until the worker has planned its jobs.
+    running = runner.is_running()
+    live = runner.progress.snapshot() if running else None
+    if live is not None:
+        live["stopping"] = runner.stop_requested()
+    return {**runs[0], "running": running, "progress": live}
 
 
 @router.get("")

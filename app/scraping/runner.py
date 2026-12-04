@@ -116,6 +116,96 @@ class RunStopped(Exception):
     """Raised inside a job when the user asked to stop; the job is then incomplete."""
 
 
+class Progress:
+    """Live progress of the running scrape, for GET /api/runs/latest. Kept in memory (the worker
+    thread writes it, API threads read it) so a page load costs no database write. The finished
+    per-job results live in run_sources; this only adds what the table cannot show cheaply:
+    the job running now and how far along it is."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state: dict[str, Any] | None = None
+
+    def begin(self, run_id: int, total: int) -> None:
+        with self._lock:
+            self._state = {
+                "run_id": run_id,
+                "total": total,
+                "done": 0,  # jobs finished with any status (ok/partial/failed/blocked/stopped)
+                "current": None,
+                "waiting_captcha": [],  # sources whose solve window is open right now
+                "finishing": False,  # jobs are over; closing browsers, notifying
+            }
+
+    def end(self) -> None:
+        with self._lock:
+            self._state = None
+
+    def finishing(self) -> None:
+        """All jobs are over but the run still closes browsers and sends its summary. Reported
+        as its own phase so the UI does not fall back to "starting…" until the lock is freed."""
+        with self._lock:
+            if self._state is not None:
+                self._state.update(done=self._state["total"], current=None, finishing=True)
+
+    def job_started(self, source: str, region: str | None) -> None:
+        with self._lock:
+            if self._state is not None:
+                self._state["current"] = {
+                    "source": source,
+                    "region": region,
+                    "page": 0,  # list pages loaded so far (of max_pages, a cap, not a forecast)
+                    "max_pages": 0,
+                    "listings": 0,
+                }
+
+    def page(self, page: int, max_pages: int) -> None:
+        with self._lock:
+            if self._state is not None and self._state["current"] is not None:
+                self._state["current"].update(page=page, max_pages=max_pages)
+
+    def listings(self, count: int) -> None:
+        with self._lock:
+            if self._state is not None and self._state["current"] is not None:
+                self._state["current"]["listings"] = count
+
+    def job_done(self) -> None:
+        with self._lock:
+            if self._state is not None:
+                self._state["done"] += 1
+                self._state["current"] = None
+
+    def clear_current(self) -> None:
+        with self._lock:
+            if self._state is not None:
+                self._state["current"] = None
+
+    def captcha_waiting(self, source: str, waiting: bool) -> None:
+        with self._lock:
+            if self._state is None:
+                return
+            names = self._state["waiting_captcha"]
+            if waiting and source not in names:
+                names.append(source)
+            elif not waiting and source in names:
+                names.remove(source)
+
+    def snapshot(self) -> dict[str, Any] | None:
+        """A copy safe to hand out, or None when no run has begun its jobs."""
+        with self._lock:
+            if self._state is None:
+                return None
+            current = self._state["current"]
+            return {
+                **self._state,
+                "current": dict(current) if current is not None else None,
+                "waiting_captcha": list(self._state["waiting_captcha"]),
+            }
+
+
+progress = Progress()
+
+
 def is_running() -> bool:
     return _run_lock.locked()
 
@@ -498,8 +588,10 @@ def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> 
             if not _on_domain(url, source.domain):
                 raise ValueError(f"refusing to fetch off-domain url {url[:200]}")
             _check_stop()
+            progress.page(pages, ctx.settings.max_pages_for(ctx.region))  # pages done so far
             page = ctx.fetcher.fetch(source.name, url)
             pages += 1
+            progress.page(pages, ctx.settings.max_pages_for(ctx.region))
             listings, next_url, raw_count = source.parse_list(page.html, page.url)
             if raw_count == 0 and next_url:
                 # The site says more pages follow, yet this one shows no cards at all: a soft
@@ -516,6 +608,7 @@ def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> 
                 _check_stop()
                 seen.add(raw.source_id)
                 _process_listing(ctx, source, raw, res)
+                progress.listings(len(seen))
             url = next_url
     return complete
 
@@ -589,7 +682,11 @@ def _solve_blocked_source(
                 vnc_password=display.vnc_password if display else "",
             )
             notifier.captcha_needed(source.name, reason)
-            outcome = captcha.registry.wait(solve, should_stop=stop_requested)
+            progress.captcha_waiting(source.name, True)
+            try:
+                outcome = captcha.registry.wait(solve, should_stop=stop_requested)
+            finally:
+                progress.captcha_waiting(source.name, False)
             logger.info("event=solve_finished site=%r outcome=%s", source.name, outcome)
             if outcome != "done":
                 parked.unsolved = outcome  # "timeout" or "cancelled"
@@ -600,10 +697,15 @@ def _solve_blocked_source(
                 parked.unsolved = "challenge still showing"
                 return None
             outcomes: list[tuple[int, SourceResult]] = []
-            for position, (region, _row_id, _index) in enumerate(parked.jobs):
+            for position, (region, row_id, _index) in enumerate(parked.jobs):
                 ctx.region = region
+                repo.start_run_source(ctx.conn, row_id)  # shown as scraping again
                 res = SourceResult(name=source.name, region=region)
-                _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
+                progress.job_started(source.name, region)
+                try:
+                    _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
+                finally:
+                    progress.clear_current()
                 if res.status == "blocked":
                     parked.unsolved = "blocked again after the solve"
                     if position == 0:
@@ -654,7 +756,16 @@ def _mark_stopped(ctx: _Context, entry: _Parked, solved_positions: set[int]) -> 
         _record_source(ctx, run_source_id, res)
 
 
-def run_scrape(
+def run_scrape(settings: Settings, sources: list[Source], trigger: str, **kwargs: Any) -> RunResult:
+    """Run the scrape (see _run_scrape). The progress is cleared however it ends, and only after
+    the final notification, so the API shows no idle gap while the run still holds the lock."""
+    try:
+        return _run_scrape(settings, sources, trigger, **kwargs)
+    finally:
+        progress.end()
+
+
+def _run_scrape(
     settings: Settings,
     sources: list[Source],
     trigger: str,
@@ -705,23 +816,31 @@ def run_scrape(
         # Blocked sources are parked and handled last (see _solve_blocked_source). Once a source
         # is blocked, its remaining regions are not requested again in this run.
         parked: dict[str, _Parked] = {}
+        # Every job gets its row now, 'pending', so the UI can list what is still to come.
+        rows: list[int] = []
         for source, region in jobs:
-            res = SourceResult(name=source.name, region=region)
-            run_source_id = repo.create_run_source(conn, run_id, source.name, region)
-            index = len(result.sources)
-            result.sources.append(res)
+            result.sources.append(SourceResult(name=source.name, region=region))
+            rows.append(repo.create_run_source(conn, run_id, source.name, region, "pending"))
+        progress.begin(run_id, len(jobs))
+        for index, (source, region) in enumerate(jobs):
+            res, run_source_id = result.sources[index], rows[index]
             if stop_requested():
                 res.status, res.error = "stopped", STOPPED_MESSAGE + " (not started)"
                 _record_source(ctx, run_source_id, res)
+                progress.job_done()
                 continue
             if source.name in parked:
                 res.status, res.error = "blocked", "skipped: source blocked earlier in this run"
                 _record_source(ctx, run_source_id, res)
                 parked[source.name].jobs.append((region, run_source_id, index))
+                progress.job_done()
                 continue
             ctx.region = region
+            repo.start_run_source(conn, run_source_id)
+            progress.job_started(source.name, region)
             blocked_url = _attempt_source(ctx, source, res)
             _record_source(ctx, run_source_id, res)
+            progress.job_done()
             if blocked_url is not None:
                 parked[source.name] = _Parked(
                     source, blocked_url, res.error or "blocked", [(region, run_source_id, index)]
@@ -778,6 +897,7 @@ def run_scrape(
         notifier.failure("whole run", _short_error(exc))
         raise
     finally:
+        progress.finishing()  # ended by run_scrape once the summary has been sent
         # Each step is independent: a failing close must not skip finish_run or conn.close().
         try:
             if own_fetcher and fetcher is not None:
@@ -789,6 +909,9 @@ def run_scrape(
             finally:
                 try:
                     if result.run_id:
+                        # Normally nothing is left open; after a crash this keeps the unfinished
+                        # jobs from showing as waiting/running forever.
+                        repo.close_open_run_sources(conn, result.run_id, "run aborted")
                         repo.finish_run(conn, result.run_id, result.status)
                 finally:
                     conn.close()

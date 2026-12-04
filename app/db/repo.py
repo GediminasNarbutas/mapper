@@ -251,15 +251,40 @@ def fail_stale_runs(conn: sqlite3.Connection) -> int:
 
 
 def create_run_source(
-    conn: sqlite3.Connection, run_id: int, source: str, region: str | None = None
+    conn: sqlite3.Connection,
+    run_id: int,
+    source: str,
+    region: str | None = None,
+    status: str = "running",
 ) -> int:
+    """A job's row. The runner creates all rows up front as 'pending' (no start time yet) and
+    flips each to 'running' with start_run_source when its turn comes."""
     with conn:
         cur = conn.execute(
             "INSERT INTO run_sources (run_id, source, status, started_at, region)"
-            " VALUES (?, ?, 'running', ?, ?)",
-            (run_id, source, _now(), region),
+            " VALUES (?, ?, ?, ?, ?)",
+            (run_id, source, status, _now() if status == "running" else None, region),
         )
     return int(cur.lastrowid)
+
+
+def start_run_source(conn: sqlite3.Connection, run_source_id: int) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE run_sources SET status = 'running', started_at = ? WHERE id = ?",
+            (_now(), run_source_id),
+        )
+
+
+def close_open_run_sources(conn: sqlite3.Connection, run_id: int, error: str) -> int:
+    """A run that ends abnormally must not leave its jobs 'pending'/'running' forever."""
+    with conn:
+        cur = conn.execute(
+            "UPDATE run_sources SET status = 'failed', finished_at = ?, error = ?"
+            " WHERE run_id = ? AND status IN ('pending', 'running')",
+            (_now(), error, run_id),
+        )
+    return cur.rowcount
 
 
 def finish_run_source(

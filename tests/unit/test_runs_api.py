@@ -244,3 +244,52 @@ def test_stop_requires_auth_and_same_origin(client, auth, gate) -> None:
     assert client.post("/api/runs/stop", headers=ORIGIN).status_code == 401
     assert client.post("/api/runs/stop", auth=auth).status_code == 403
     assert not runner.stop_requested()
+
+
+# ---- progress ---------------------------------------------------------------------------------
+
+
+def test_latest_has_no_progress_when_idle(client, auth) -> None:
+    add_run(client)
+    body = client.get("/api/runs/latest", auth=auth).json()
+    assert body["running"] is False and body["progress"] is None
+
+
+def test_latest_reports_progress_while_running(client, auth, gate) -> None:
+    run_id = repo.create_run(client.app.state.db, "manual")
+    repo.create_run_source(client.app.state.db, run_id, "domoplius", "palanga", status="pending")
+    assert post(client, auth).status_code == 202
+    assert gate["started"].wait(timeout=5)
+
+    # Before the worker has begun a run: running, but nothing to report yet ("starting").
+    early = client.get("/api/runs/latest", auth=auth).json()
+    assert early["running"] is True and early["progress"] is None
+
+    runner.progress.begin(run_id=run_id, total=4)
+    runner.progress.job_started("domoplius", "palanga")
+    runner.progress.page(2, 20)
+    runner.progress.listings(37)
+    try:
+        body = client.get("/api/runs/latest", auth=auth).json()
+        assert body["sources"][0]["status"] == "pending"
+        assert body["progress"] == {
+            "run_id": run_id,
+            "total": 4,
+            "done": 0,
+            "current": {
+                "source": "domoplius",
+                "region": "palanga",
+                "page": 2,
+                "max_pages": 20,
+                "listings": 37,
+            },
+            "waiting_captcha": [],
+            "finishing": False,
+            "stopping": False,
+        }
+        runner.request_stop()
+        assert client.get("/api/runs/latest", auth=auth).json()["progress"]["stopping"] is True
+    finally:
+        runner.progress.end()
+        gate["release"].set()
+        wait_idle()
