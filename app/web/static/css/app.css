@@ -1163,9 +1163,25 @@ body.resizing {
   }
 }
 
-/* Which build is running (see js/status.js). */
+/* Which build is running (see js/status.js); sits in the top bar before "Mark all seen". */
 .build-version {
-  margin-top: 8px;
-  font-size: 11px;
   color: var(--label-2);
+  white-space: nowrap;
+}
+
+.build-version:empty {
+  display: none;
+}
+
+.run-captcha-note {
+  margin-top: 4px;
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+/* Very narrow screens: the build label gives way before the buttons do. */
+@media (max-width: 480px) {
+  .build-version {
+    display: none;
+  }
 }

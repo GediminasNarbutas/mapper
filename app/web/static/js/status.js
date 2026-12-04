@@ -20,7 +20,10 @@
     return el("span", "badge st-" + cls, status);
   }
 
-  function renderSource(row) {
+  // `pending` = sites whose solve window is open right now (GET /api/captcha), `running` = is
+  // the run still going. A "Solve CAPTCHA" link only makes sense while a solve is pending; for
+  // a blocked row without one the panel says why instead.
+  function renderSource(row, pending, running) {
     const item = el("li", "run-source");
     const head = el("div", "run-source-head");
     head.append(el("strong", "", row.source), " ", badge(row.status));
@@ -34,17 +37,22 @@
       )
     );
     if (row.error) item.appendChild(el("div", "run-error", row.error));
-    if (row.blocked) {
+    if (row.blocked && pending.includes(row.source)) {
       const a = el("a", "run-captcha", "Solve CAPTCHA");
       a.href = "/captcha/" + encodeURIComponent(row.source);
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       item.appendChild(a);
+    } else if (row.blocked && running) {
+      item.appendChild(el("div", "run-captcha-note", "waiting for the CAPTCHA window…"));
+    } else if (row.blocked && !(row.error || "").includes("CAPTCHA")) {
+      // A stored error that already explains the failed solve is not repeated.
+      item.appendChild(el("div", "run-captcha-note", "CAPTCHA not solved in this run"));
     }
     return item;
   }
 
-  function render(run) {
+  function render(run, pending) {
     summary.replaceChildren();
     sourceList.replaceChildren();
     if (run === null) {
@@ -57,7 +65,9 @@
       badge(run.running ? "running" : run.status),
       el("span", "run-trigger", " (" + run.trigger + ")")
     );
-    for (const row of run.sources) sourceList.appendChild(renderSource(row));
+    for (const row of run.sources) {
+      sourceList.appendChild(renderSource(row, pending, run.running));
+    }
   }
 
   async function getJson(path) {
@@ -84,8 +94,8 @@
     return { shown, running, exists: true };
   }
 
-  // Which build is running: version and short commit, visible under the scrape button; the
-  // hover title has the full commit and build time.
+  // Which build is running: version and short commit in the top bar; the hover title has the
+  // full commit and build time.
   // Fetched once: it cannot change without a restart (which reloads the page).
   async function showVersion() {
     const box = document.getElementById("build-version");
@@ -93,47 +103,56 @@
       const response = await fetch("/api/version", { credentials: "same-origin" });
       if (!response.ok) return;
       const info = await response.json();
-      box.textContent = "Build " + info.version + " · " + info.commit.slice(0, 7);
+      box.textContent = "v" + info.version + " · " + info.commit.slice(0, 7);
       box.title = "commit " + info.commit + ", built " + info.built_at;
     } catch (e) {
       // The version is a nicety; the rest of the panel must not depend on it.
     }
   }
 
-  // Banner on top of the page while a blocked site waits for a human. Site and host come from
-  // our own source list / scraped URLs, so they go through textContent like everything else.
-  async function refreshBanner() {
-    const banner = document.getElementById("captcha-banner");
+  // Pending solves: [{site, host, seconds_left}], or null when they could not be loaded.
+  async function fetchPending() {
     try {
       const response = await fetch("/api/captcha", { credentials: "same-origin" });
-      if (!response.ok) return;
-      const pending = await response.json();
-      banner.replaceChildren();
-      banner.hidden = pending.length === 0;
-      for (const solve of pending) {
-        const a = el("a", "", "Solve CAPTCHA");
-        a.href = "/captcha/" + encodeURIComponent(solve.site);
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        banner.append(
-          el("strong", "", solve.site),
-          " is blocked (" + solve.host + ") and waits for you: ",
-          a,
-          " · " + Math.ceil(solve.seconds_left / 60) + " min left "
-        );
-      }
+      if (!response.ok) return null;
+      return await response.json();
     } catch (e) {
-      // The banner is a convenience; the run panel still shows the blocked source.
+      return null; // the run panel still shows the blocked source
+    }
+  }
+
+  // Banner on top of the page while a blocked site waits for a human. Site and host come from
+  // our own source list / scraped URLs, so they go through textContent like everything else.
+  function showBanner(pending) {
+    if (pending === null) return;
+    const banner = document.getElementById("captcha-banner");
+    banner.replaceChildren();
+    banner.hidden = pending.length === 0;
+    for (const solve of pending) {
+      const a = el("a", "", "Solve CAPTCHA");
+      a.href = "/captcha/" + encodeURIComponent(solve.site);
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      banner.append(
+        el("strong", "", solve.site),
+        " is blocked (" + solve.host + ") and waits for you: ",
+        a,
+        " · " + Math.ceil(solve.seconds_left / 60) + " min left "
+      );
     }
   }
 
   async function refresh() {
-    refreshBanner();
+    // One /api/captcha fetch per refresh feeds both the banner and the per-row links.
+    const pendingRequest = fetchPending();
     try {
       const latest = await fetchLatest();
-      render(latest.shown);
+      const pending = await pendingRequest;
+      showBanner(pending);
+      render(latest.shown, (pending || []).map((solve) => solve.site));
       return latest;
     } catch (e) {
+      showBanner(await pendingRequest);
       summary.textContent = "Could not load run status: " + e.message;
       return null;
     }

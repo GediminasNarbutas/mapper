@@ -124,8 +124,23 @@ def test_stop_during_captcha_wait_releases_it_and_closes_the_solve(
     fetcher = SolveFetcher({"blocked"}, action=None)  # the "human" never acts
     blocked = source("blocked", ["b1"])
     healthy = source("healthy", ["h1"])
-    threading.Timer(0.3, runner.request_stop).start()
-    result = go(solving, [blocked, healthy], fetcher, notifier=RecordingNotifier())
+    # Stop only once the solve is really waiting (no fixed delay, so no timing flakiness).
+    done = threading.Event()
+
+    def stop_when_pending() -> None:
+        while not done.is_set():
+            if registry.pending():
+                runner.request_stop()
+                return
+            done.wait(0.01)
+
+    helper = threading.Thread(target=stop_when_pending, daemon=True)
+    helper.start()
+    try:
+        result = go(solving, [blocked, healthy], fetcher, notifier=RecordingNotifier())
+    finally:
+        done.set()
+        helper.join(timeout=5)
 
     assert fetcher.events[-1] == "end:blocked"  # the normal end_solve path ran
     assert registry.pending() == []

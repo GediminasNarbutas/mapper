@@ -565,6 +565,7 @@ class _Parked:
     blocked_url: str
     reason: str
     jobs: list[tuple[str | None, int, int]] = field(default_factory=list)  # region, row id, index
+    unsolved: str = ""  # why the solve ended without a retry (set by _solve_blocked_source)
 
 
 def _solve_blocked_source(
@@ -591,10 +592,12 @@ def _solve_blocked_source(
             outcome = captcha.registry.wait(solve, should_stop=stop_requested)
             logger.info("event=solve_finished site=%r outcome=%s", source.name, outcome)
             if outcome != "done":
+                parked.unsolved = outcome  # "timeout" or "cancelled"
                 return None
             still = ctx.fetcher.solve_check(source.name)
             if still:
                 logger.warning("event=solve_still_blocked site=%r reason=%s", source.name, still)
+                parked.unsolved = "challenge still showing"
                 return None
             outcomes: list[tuple[int, SourceResult]] = []
             for position, (region, _row_id, _index) in enumerate(parked.jobs):
@@ -602,6 +605,7 @@ def _solve_blocked_source(
                 res = SourceResult(name=source.name, region=region)
                 _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
                 if res.status == "blocked":
+                    parked.unsolved = "blocked again after the solve"
                     if position == 0:
                         return None  # the solve did not help: everything stays blocked
                     break
@@ -615,6 +619,25 @@ def _solve_blocked_source(
                 captcha.registry.finish(solve)
             # Later runs reopen the profile the normal way (headed or not).
             ctx.fetcher.end_solve(source.name)
+
+
+def _explain_unsolved(
+    ctx: _Context, entry: _Parked, solved_positions: set[int], text: str, *, replace: bool = False
+) -> None:
+    """Keep the still-blocked jobs of a parked source blocked, but say in their error why no
+    solve is pending any more (the status panel shows this instead of a dead CAPTCHA link).
+    `text` is appended to the block reason, or replaces the error when `replace` is set."""
+    for position, (_region, run_source_id, index) in enumerate(entry.jobs):
+        res = ctx.result.sources[index]
+        if position in solved_positions or res.status != "blocked":
+            continue
+        base = (res.error or entry.reason)[:ERROR_MAX_CHARS]
+        if replace:
+            res.error = text[:ERROR_MAX_CHARS]
+        else:
+            note = f" (CAPTCHA not solved: {text})"
+            res.error = base[: ERROR_MAX_CHARS - len(note)] + note
+        _record_source(ctx, run_source_id, res)
 
 
 def _mark_stopped(ctx: _Context, entry: _Parked, solved_positions: set[int]) -> None:
@@ -712,15 +735,29 @@ def run_scrape(
                 continue
             try:
                 solved = _solve_blocked_source(ctx, entry, notifier)
-            except Exception:  # noqa: BLE001 - e.g. no display tools: the source just stays blocked
+            except Exception as exc:  # noqa: BLE001 - e.g. no display tools: stays blocked
                 logger.exception("event=solve_failed site=%r", entry.source.name)
+                text = (
+                    f"{entry.reason[:100]} — the CAPTCHA window could not open "
+                    f"({type(exc).__name__}: {str(exc)[:150]})"
+                )
+                _explain_unsolved(ctx, entry, set(), text, replace=True)
+                try:
+                    notifier.failure(f"{entry.source.name} CAPTCHA window", text)
+                except Exception:  # noqa: BLE001 - the alert is best effort
+                    logger.exception("event=solve_failed_notify site=%r", entry.source.name)
                 continue
             for position, new_res in solved or []:
                 _region, run_source_id, index = entry.jobs[position]
                 result.sources[index] = new_res
                 _record_source(ctx, run_source_id, new_res)
+            solved_positions = {p for p, _ in solved or []}
             if stop_requested():  # released a waiting solve, or stopped the re-scrape midway
-                _mark_stopped(ctx, entry, solved_positions={p for p, _ in solved or []})
+                _mark_stopped(ctx, entry, solved_positions=solved_positions)
+            elif entry.unsolved:
+                _explain_unsolved(
+                    ctx, entry, solved_positions, entry.unsolved.replace("timeout", "timed out")
+                )
         try:
             _group_and_filter_events(conn, result)
         except Exception:  # noqa: BLE001 - a dedupe problem must not lose the run's results
