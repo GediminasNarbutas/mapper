@@ -4,9 +4,17 @@ Order of checks (cheapest/most restrictive first):
 1. client IP must be loopback / private / link-local            -> 403
 2. Host header must be in ALLOWED_HOSTS (DNS rebinding)         -> 400
 3. per-IP lockout after repeated failed logins                  -> 429
-4. HTTP Basic auth, except GET /health                          -> 401
+4. HTTP Basic auth, except GET /health and the solve-link exemptions below  -> 401
 5. same-origin check on state-changing methods (CSRF defense)   -> 403
 Security headers are added to every response, including the errors above.
+
+Solve-link exemption (the only way in without the password): a phone opening the Discord link
+`/captcha/<site>#t=<token>` cannot be asked to log in. So the solve page shell and its static
+assets are public (they hold no secrets: just code), and the page's own API calls (details,
+viewer token + VNC password, done, cancel) are allowed when they carry the header
+`X-Solve-Token` matching the link token of the solve pending for that site. The token travels in
+the URL fragment, which browsers never send, so it is in no access log; see `solve_link_site`.
+A wrong token counts as a failed login. Everything else still needs the password.
 
 This is done in a middleware rather than a FastAPI dependency so that it also covers
 mounted static files and any route added later: nothing can forget to opt in.
@@ -26,6 +34,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from app.scraping.captcha import registry
 from app.settings import Settings
 
 # Exactly as specified in .claude/rules/security.md.
@@ -51,7 +60,39 @@ AUTH_WINDOW_S = 300.0
 AUTH_LOCKOUT_S = 300.0
 AUTH_MAX_TRACKED_IPS = 1024  # bound on memory if someone sprays from many addresses
 
+# Solve-link exemptions. Page shell + only the static files the solve page loads (no secrets).
+SOLVE_PAGE = re.compile(r"/captcha/[a-z0-9_-]{1,40}")
+SOLVE_STATIC_PREFIXES = (
+    "/static/css/",
+    "/static/vendor/novnc-1.7.0/",
+)
+SOLVE_STATIC_FILES = ("/static/js/captcha.js",)
+# The solve page's own API: GET details, POST token / done / cancel (all for one site).
+_SOLVE_API = re.compile(r"/api/captcha/([a-z0-9_-]{1,40})(?:/(token|done|cancel))?")
+SOLVE_TOKEN_HEADER = "x-solve-token"  # noqa: S105 - a header name, not a secret
+
 logger = logging.getLogger(__name__)
+
+
+def is_solve_page_request(request: Request) -> bool:
+    """Public, secret-free solve page shell and its static assets (GET only)."""
+    if request.method != "GET":
+        return False
+    path = request.url.path
+    if SOLVE_PAGE.fullmatch(path) or path in SOLVE_STATIC_FILES:
+        return True
+    return path.startswith(SOLVE_STATIC_PREFIXES) and ".." not in path
+
+
+def solve_link_site(request: Request) -> str | None:
+    """Site named by a solve-page API request (right method and path), else None."""
+    match = _SOLVE_API.fullmatch(request.url.path)
+    if match is None:
+        return None
+    wants_post = match.group(2) is not None
+    if request.method != ("POST" if wants_post else "GET"):
+        return None
+    return match.group(1)
 
 
 class AuthThrottle:
@@ -201,8 +242,19 @@ def install_security(app: FastAPI, settings: Settings) -> None:
     async def security_middleware(request: Request, call_next) -> Response:
         client_host = request.client.host if request.client else None
         response: Response
-        needs_auth = not (request.method == "GET" and request.url.path == "/health")
+        needs_auth = not (
+            (request.method == "GET" and request.url.path == "/health")
+            or is_solve_page_request(request)
+        )
         authorization = request.headers.get("authorization")
+        # The header means something only on the solve page's own routes; elsewhere it is ignored.
+        solve_site = solve_link_site(request)
+        solve_token = request.headers.get(SOLVE_TOKEN_HEADER) if solve_site else None
+        link_ok = solve_site is not None and registry.link_token_valid(
+            solve_site, solve_token or ""
+        )
+        if link_ok:
+            needs_auth = False  # a valid link token stands in for the password on this route
         ip = client_host or ""
         if not is_lan_address(client_host):
             response = JSONResponse({"detail": "Forbidden"}, status_code=403)
@@ -216,20 +268,34 @@ def install_security(app: FastAPI, settings: Settings) -> None:
             )
         elif needs_auth and not credentials_ok(authorization, settings):
             # A request with no Authorization header is just the browser's first try before it
-            # shows the login prompt; only an actual wrong password counts as a failure.
-            if authorization:
+            # shows the login prompt; only an actual wrong password (or wrong solve token)
+            # counts as a failure.
+            if (
+                solve_token is not None
+                and not authorization
+                and registry.get_pending(solve_site or "") is None
+            ):
+                # The solve ended (an old tab still polling): not an attack, so no failure is
+                # recorded; otherwise a forgotten tab would lock its own IP out forever.
+                # Same body as the route's own 404, so it tells nothing more than the route does.
+                response = JSONResponse(
+                    {"detail": "No pending solve for this site"}, status_code=404
+                )
+                for name, value in SECURITY_HEADERS.items():
+                    response.headers[name] = value
+                return response
+            headers = {"WWW-Authenticate": 'Basic realm="mapper"'}
+            if authorization or solve_token is not None:
                 throttle.record_failure(ip)
-            response = JSONResponse(
-                {"detail": "Unauthorized"},
-                status_code=401,
-                headers={"WWW-Authenticate": 'Basic realm="mapper"'},
-            )
+            if solve_token is not None:
+                headers = {}  # no login prompt popping up over the solve page
+            response = JSONResponse({"detail": "Unauthorized"}, status_code=401, headers=headers)
         elif request.method in MUTATING_METHODS and not is_same_origin(request):
             response = JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
         elif request.method in MUTATING_METHODS and (size_error := body_size_error(request)):
             response = size_error
         else:
-            if needs_auth:
+            if needs_auth:  # not for link tokens: only a real login clears the failure count
                 throttle.record_success(ip)
             try:
                 response = await call_next(request)

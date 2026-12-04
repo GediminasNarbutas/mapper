@@ -15,6 +15,14 @@
   const POLL_MS = 2000;
   const KNOWN_STATUS = ["running", "pending", "ok", "blocked", "failed", "stopped"];
 
+  // site -> secret link token of its pending solve (from the password-authenticated list). The
+  // token goes into the URL fragment (#t=), which is never sent to the server or logged.
+  let linkTokens = {};
+
+  function solveLink(site, token) {
+    return "/captcha/" + encodeURIComponent(site) + (token ? "#t=" + encodeURIComponent(token) : "");
+  }
+
   let polling = false;
   let stopping = false; // a stop was sent; the run ends after its current page
 
@@ -54,7 +62,7 @@
     if (row.error) item.appendChild(el("div", "run-error", row.error));
     if (row.blocked && pending.includes(row.source)) {
       const a = el("a", "run-captcha", "Solve CAPTCHA");
-      a.href = "/captcha/" + encodeURIComponent(row.source);
+      a.href = solveLink(row.source, linkTokens[row.source]);
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       item.appendChild(a);
@@ -185,7 +193,10 @@
     try {
       const response = await fetch("/api/captcha", { credentials: "same-origin" });
       if (!response.ok) return null;
-      return await response.json();
+      const pending = await response.json();
+      linkTokens = {};
+      for (const solve of pending) linkTokens[solve.site] = solve.link_token;
+      return pending;
     } catch (e) {
       return null; // the run panel still shows the blocked source
     }
@@ -200,7 +211,7 @@
     banner.hidden = pending.length === 0;
     for (const solve of pending) {
       const a = el("a", "", "Solve CAPTCHA");
-      a.href = "/captcha/" + encodeURIComponent(solve.site);
+      a.href = solveLink(solve.site, linkTokens[solve.site]);
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       banner.append(

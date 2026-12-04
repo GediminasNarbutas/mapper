@@ -210,10 +210,16 @@ class Notifier:
         content, embeds = self._digest("price drops", events, domains, COLOR_DROP)
         return self.send(content, embeds)
 
-    def captcha_needed(self, site: str, reason: str, solve_enabled: bool = True) -> bool:
+    def captcha_needed(
+        self, site: str, reason: str, solve_enabled: bool = True, link_token: str = ""
+    ) -> bool:
         site_text = clean(site, 40)
         if solve_enabled:
             link = f"{self.base_url}/captcha/{quote(site, safe='')}"
+            if link_token:
+                # Fragment, not query: it never reaches the server, so it cannot land in access
+                # logs. The solve page reads it and sends it as a header.
+                link += f"#t={link_token}"
             description = f"Solve it here: {link}"
         else:
             description = "Manual solving is switched off (CAPTCHA_SOLVE_ENABLED=false)."

@@ -738,7 +738,7 @@ def _solve_blocked_source(
                 settings.captcha_timeout_min * 60,
                 vnc_password=display.vnc_password if display else "",
             )
-            notifier.captcha_needed(source.name, reason)
+            notifier.captcha_needed(source.name, reason, link_token=solve.link_token)
             progress.captcha_waiting(source.name, True)
             try:
                 outcome = captcha.registry.wait(solve, should_stop=stop_requested)

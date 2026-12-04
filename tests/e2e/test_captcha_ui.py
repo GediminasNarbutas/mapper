@@ -6,6 +6,7 @@ server plays Discord, which proves the notification really leaves the process.
 """
 
 import json
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -72,7 +73,7 @@ def test_block_banner_solve_page_done_and_discord(page: Page, server: str, disco
     expect(banner).to_be_visible(timeout=15_000)
     expect(banner).to_contain_text("fakeblock")
     link = banner.get_by_role("link", name="Solve CAPTCHA")
-    assert link.get_attribute("href") == "/captcha/fakeblock"
+    assert link.get_attribute("href").startswith("/captcha/fakeblock#t=")
     # the run panel offers the same link for the blocked source
     expect(page.locator("a.run-captcha")).to_have_text("Solve CAPTCHA")
 
@@ -114,6 +115,50 @@ def test_block_banner_solve_page_done_and_discord(page: Page, server: str, disco
 
 def test_solve_page_without_pending_solve(page: Page, server: str) -> None:
     page.goto(server + "/captcha/fakeblock")
-    expect(page.locator("#solve-message")).to_contain_text("No CAPTCHA is waiting")
+    expect(page.locator("#solve-message")).to_contain_text("no longer waiting")
     expect(page.locator("#btn-done")).to_be_disabled()
-    assert page.problems == []
+    # the details call answers 404 on purpose; the browser logs that as a console error
+    assert all("404" in problem for problem in page.problems)
+
+
+def test_phone_opens_discord_link_without_password(page: Page, server: str, discord) -> None:
+    page.goto(server + "/")
+    page.click("#btn-scrape")
+    expect(page.locator("#captcha-banner")).to_be_visible(timeout=15_000)
+    description = next(
+        e["description"]
+        for b in discord.bodies
+        for e in b.get("embeds", [])
+        if "Solve it" in e["description"]
+    )
+    found = re.search(r"http://\S+/captcha/fakeblock#t=(\S+)", description)
+    assert found and "?" not in found.group(0)  # a fragment: never in a request line or log
+    # PUBLIC_BASE_URL is not this test server's port, so rebuild the link on the real origin
+    link = server + "/captcha/fakeblock#t=" + found.group(1)
+
+    # A phone: touch, small screen, and no http_credentials at all.
+    context = page.context.browser.new_context(
+        viewport={"width": 390, "height": 760}, has_touch=True
+    )
+    phone = context.new_page()
+    problems: list[str] = []
+    phone.on("pageerror", lambda e: problems.append(str(e)))
+    phone.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
+    phone.goto(link)
+    expect(phone.locator("#solve-site")).to_have_text("fakeblock")
+    expect(phone.locator("#solve-help")).to_contain_text("window opened on the host")
+    expect(phone.locator("#btn-done")).to_be_enabled()
+    # everything else is still locked for this browser
+    assert phone.request.get(server + "/api/captcha").status == 401
+    assert phone.request.get(server + "/api/listings").status == 401
+    # the same URL without its fragment gets nowhere
+    bare = context.new_page()
+    bare.goto(server + "/captcha/fakeblock")
+    expect(bare.locator("#solve-message")).to_contain_text("no longer waiting")
+    expect(bare.locator("#btn-done")).to_be_disabled()
+    phone.click("#btn-done")
+    expect(phone.locator("#solve-message")).to_contain_text("scrape continues")
+    context.close()
+    # 401s on purpose appear as console errors; only script errors would be a real problem
+    assert not [p for p in problems if "401" not in p and "Unauthorized" not in p]
+    assert page.request.get(server + "/api/captcha").json() == []

@@ -10,19 +10,27 @@ const screen = document.getElementById("solve-screen");
 const doneButton = document.getElementById("btn-done");
 const cancelButton = document.getElementById("btn-cancel-solve");
 
+// Secret link token from the URL fragment (#t=...). Fragments are never sent to the server, so
+// the token stays out of access logs; we send it ourselves as a header. Without it (desktop,
+// logged in) the browser's Basic credentials authorize the calls instead.
+const linkToken = new URLSearchParams(location.hash.slice(1)).get("t") || "";
+
 let secondsLeft = 0;
 let rfb = null;
 
 siteLabel.textContent = site;
 
 async function api(path, method = "GET") {
-  return fetch(path, { method, credentials: "same-origin" });
+  const headers = linkToken ? { "X-Solve-Token": linkToken } : {};
+  return fetch(path, { method, headers, credentials: "same-origin" });
 }
 
 async function findPending() {
-  const response = await api("/api/captcha");
+  const response = await api("/api/captcha/" + encodeURIComponent(site));
+  // 404: no solve waiting; 401: the link token died with its solve. Both mean "ended".
+  if (response.status === 404 || response.status === 401) return null;
   if (!response.ok) throw new Error("Request failed (" + response.status + ")");
-  return (await response.json()).find((s) => s.site === site) || null;
+  return await response.json();
 }
 
 function showCountdown() {
@@ -80,7 +88,7 @@ cancelButton.addEventListener("click", () => resolve("cancel"));
 async function start() {
   const solve = await findPending();
   if (solve === null) {
-    finished("No CAPTCHA is waiting for this site (it may have been solved or timed out).");
+    finished("This CAPTCHA is no longer waiting (it may have been solved or timed out).");
     return;
   }
   secondsLeft = solve.seconds_left;

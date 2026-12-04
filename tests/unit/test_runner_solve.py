@@ -32,8 +32,13 @@ class RecordingNotifier:
         self.failures: list[tuple[str, str]] = []
         self.pending_when_notified: list[list[str]] = []
 
-    def captcha_needed(self, site: str, reason: str, solve_enabled: bool = True) -> None:
+    def captcha_needed(
+        self, site: str, reason: str, solve_enabled: bool = True, link_token: str = ""
+    ) -> None:
         self.captcha.append((site, reason, solve_enabled))
+        # the token handed to the notifier is the one that is valid right now
+        if solve_enabled:
+            assert registry.link_token_valid(site, link_token)
         self.pending_when_notified.append([s.site for s in registry.pending()])
 
     def run_finished(self, result: RunResult, domains: dict) -> None:

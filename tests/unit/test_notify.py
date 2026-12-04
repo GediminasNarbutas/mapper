@@ -123,6 +123,20 @@ def test_captcha_message_has_solve_link_and_no_secret() -> None:
     assert "SECRET-TOKEN" not in text
 
 
+def test_captcha_link_carries_the_token_in_the_fragment() -> None:
+    rec = Recorder()
+    notifier(rec).captcha_needed("domoplius", "blocked", link_token="tok_abc-123")
+    description = rec.bodies[0]["embeds"][0]["description"]
+    assert "http://192.168.1.10:8080/captcha/domoplius#t=tok_abc-123" in description
+    assert "?t=" not in description and "SECRET-TOKEN" not in json.dumps(rec.bodies[0])
+
+
+def test_captcha_message_without_solving_has_no_link_or_token() -> None:
+    rec = Recorder()
+    notifier(rec).captcha_needed("domoplius", "x", solve_enabled=False, link_token="tok")
+    assert "tok" not in json.dumps(rec.bodies[0]) and "/captcha/" not in json.dumps(rec.bodies[0])
+
+
 def test_retries_once_on_429_honoring_retry_after() -> None:
     rec, sleeps = Recorder(429, 204), []
     assert notifier(rec, sleeps=sleeps).failure("a", "b")

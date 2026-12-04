@@ -248,8 +248,13 @@ browser. The app never tries to defeat this; a human solves it once and the brow
 the result for a while.
 
 1. A run reaches a challenged site. The site is marked blocked in the status panel and a Discord
-   message arrives with the link `PUBLIC_BASE_URL/captcha/<site>`. Other sites keep going.
-2. Open that link (log in if asked). The page shows the live browser window through noVNC.
+   message arrives with the link `PUBLIC_BASE_URL/captcha/<site>#t=<secret>`. Other sites keep going.
+2. Open that link, also on a phone: **no password is asked**. The secret after `#t=` is random,
+   valid only while that solve is waiting, and dies on Done, Cancel, timeout or end of the run. It
+   sits in the URL fragment, which browsers never send, so it is in no server or proxy log (it does
+   stay in Discord's message history and the browser history; both are useless once the solve
+   ends). The same link is on the status panel's "Solve CAPTCHA" buttons (desktop, logged in). The
+   page shows the live browser window through noVNC (touch works).
 3. Solve the challenge in the view (click, drag, whatever it asks for). Wait for the real listing
    page to appear.
 4. Click **Done**. The run resumes that site in the same browser context. If nobody clicks within
@@ -389,7 +394,7 @@ usually not exported (or not exported writable), this is fine, but be aware:
   the secrets-file variant, `umask 077`, the browser's allow-listed environment (it gets no
   secrets) and the read-only container.
 - Xvfb and x11vnc listen on the container's localhost only and are reachable solely through the
-  authenticated `/captcha/` page.
+  `/captcha/` page, whose API calls need the password or the per-solve secret link token.
 - Browser profiles in `data/browser/` contain cookies. Keep that folder private.
 - Base images are pinned by digest in `docker/Dockerfile`. To update: change the tag, run
   `docker buildx imagetools inspect <image>:<tag>`, paste the new `sha256:` digest.

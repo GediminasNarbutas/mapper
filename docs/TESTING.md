@@ -164,8 +164,12 @@ Then, in the UI:
 2. Open `/captcha/fakeblock`. With `headed` you see an orange "Fake CAPTCHA challenge" page inside
    the noVNC view and can click on it. With `1` there is no browser; the page still loads.
 3. Click **Done**. The run resumes and stores the listing "Test flat after CAPTCHA".
-4. Negative checks: `/captcha/fakeblock` without credentials -> 401; the noVNC WebSocket with a
-   wrong `Origin` is refused; leaving it alone for `CAPTCHA_TIMEOUT_MIN` skips the site.
+4. Phone check: copy the Discord link (`.../captcha/fakeblock#t=...`) into a browser that has
+   never logged in (a private window or the phone). The page works with no password prompt; the
+   same URL without `#t=...` shows an error, and `/`, `/api/listings` still ask for the password.
+5. Negative checks: the noVNC WebSocket with a wrong `Origin` is refused; a wrong or finished
+   link token gets 401 (five in a row lock the IP out like wrong passwords); leaving it alone for
+   `CAPTCHA_TIMEOUT_MIN` skips the site.
 
 The automated version of this is `tests/e2e/test_captcha_ui.py` and `tests/unit/test_captcha.py`.
 
