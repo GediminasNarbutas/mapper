@@ -8,6 +8,7 @@ One persistent Chromium context per site (`<browser_dir>/<site>/`) keeps cookies
 a human solved in a CAPTCHA between runs. Only one page per site is loaded at a time.
 """
 
+import json
 import logging
 import os
 import random
@@ -17,14 +18,45 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
 MIN_DELAY_S = 3.0
 JITTER_S = 3.0
 NAVIGATION_TIMEOUT_MS = 45_000
+
+# Settling: after goto a page may still navigate by itself (PerimeterX reloads its challenge page
+# once the sensor passed, sites do client-side redirects). Reading the DOM while that happens
+# makes Playwright raise "page is navigating". We wait until the main frame stays put, within
+# this many seconds and read attempts in total, measured after goto returned.
+SETTLE_BUDGET_S = 15.0
+SETTLE_MAX_ATTEMPTS = 8
+# Quiet time after "load" before reading: client-side redirects usually start within it.
+SETTLE_QUIET_MS = 1000
+# A slow tracker can delay "load" for long; past this the DOM is read anyway (it is complete
+# enough: domcontentloaded already fired).
+SETTLE_LOAD_WAIT_MS = 10_000
+NAV_POLL_MS = 250  # how often to look whether an in-flight navigation has committed
+# Error texts of Playwright that mean "the document changed under us": retry, not a failure.
+NAVIGATION_RACE_MARKERS = (
+    "is navigating",
+    "execution context was destroyed",
+    "interrupted by another navigation",
+    "cannot find context with specified id",
+)
+
+# Debug snapshots of blocked/failed pages: <data>/debug/<site>/, newest SNAPSHOT_KEEP per site.
+SNAPSHOT_KEEP = 20
+ROUTINE_HTTP_ERRORS = frozenset({404, 410})  # a delisted listing: no snapshot
+SNAPSHOT_SCREENSHOT_TIMEOUT_MS = 5000
+TITLE_MAX = 80
+# What a snapshot records about the browser identity (navigator.webdriver must be false for the
+# unautomated sources; true means the automation flags leaked in).
+BROWSER_IDENTITY_JS = "({userAgent: navigator.userAgent, webdriver: navigator.webdriver})"
 
 BLOCK_STATUSES = {403, 429, 503}
 # Markers of an interactive challenge page. The bare string "challenge-platform" is NOT here:
@@ -105,6 +137,227 @@ def detect_block(status: int, html: str) -> str | None:
             if marker in lowered:
                 return f"challenge marker {marker!r}"
     return None
+
+
+class FetchError(RuntimeError):
+    """A page could not be read (HTTP error, never settled, browser error). The message is short
+    (it lands in run_sources.error) and names the debug snapshot, which has the details."""
+
+
+class _NotSettled(Exception):
+    """Internal: the page kept navigating past SETTLE_BUDGET_S / SETTLE_MAX_ATTEMPTS."""
+
+    def __init__(self, elapsed: float, attempts: int, last_error: BaseException | None) -> None:
+        super().__init__(f"not settled after {elapsed:.1f} s / {attempts} attempts")
+        self.elapsed = elapsed
+        self.attempts = attempts
+        self.last_error = last_error
+
+
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def _html_title(html: str) -> str:
+    """The page's <title>, whitespace collapsed, at most TITLE_MAX characters ("" if none).
+    Read from the HTML we already have: page.title() would fail during a navigation too."""
+    match = _TITLE_RE.search(html)
+    return " ".join(match.group(1).split())[:TITLE_MAX] if match else ""
+
+
+def _first_line(exc: BaseException, limit: int = 150) -> str:
+    """Playwright errors carry a multi-line call log; the first line says what happened."""
+    text = str(exc).strip()
+    return (text.splitlines()[0] if text else "")[:limit]
+
+
+def _is_navigation_race(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in NAVIGATION_RACE_MARKERS)
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    # playwright.sync_api.TimeoutError is not a subclass of the builtin one; match the name so
+    # this module needs no Playwright import (offline unit tests).
+    return isinstance(exc, TimeoutError) or type(exc).__name__ == "TimeoutError"
+
+
+def _short_url(url: str, limit: int = 50) -> str:
+    """Host-less path for messages (all hops are usually on one site); full URLs are in the
+    snapshot sidecar."""
+    parts = urlsplit(url)
+    return (parts.path or "/")[:limit] if parts.scheme in ("http", "https") else url[:limit]
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "unknown"
+
+
+def _utc_stamp() -> str:
+    """Sortable, fixed-width UTC time with milliseconds, e.g. 20261204T142821123Z."""
+    now = datetime.now(UTC)
+    return now.strftime("%Y%m%dT%H%M%S") + f"{now.microsecond // 1000:03d}Z"
+
+
+def _safe(read: Callable[[], Any]) -> Any:
+    """`read()`, or None if it raises (page details for debugging, best effort)."""
+    try:
+        return read()
+    except Exception:  # noqa: BLE001 - e.g. evaluate during a navigation
+        return None
+
+
+def _snap_note(snapshot: str) -> str:
+    return f" — snapshot {snapshot}" if snapshot else ""
+
+
+def _prune_snapshots(folder: Path, keep: int) -> None:
+    """Keep the newest `keep` snapshots (a snapshot = files sharing a stem: .html/.json/.png).
+    Stems start with a sortable timestamp, so name order is age order."""
+    stems = sorted({p.name.split(".", 1)[0] for p in folder.iterdir() if p.is_file()})
+    for stem in stems[:-keep] if keep > 0 else stems:
+        for path in folder.glob(f"{stem}.*"):
+            path.unlink(missing_ok=True)
+
+
+class _NavLog:
+    """Main-frame document navigations of one page, recorded from Playwright events while a
+    fetch runs. (The sync API delivers events only inside its own calls such as goto, wait_*
+    and content, which is exactly when we look.) Timestamps are seconds since the log started."""
+
+    def __init__(self, page: Any, clock: Callable[[], float]) -> None:
+        self._page = page
+        self._clock = clock
+        self._start = clock()
+        self.events: list[dict[str, Any]] = []
+        self.requests = 0  # navigation requests of the main frame, the goto's own included
+        self._pending: list[Any] = []  # navigation requests still waiting for their response
+        self._handlers = {
+            "request": self._on_request,
+            "response": self._on_response,
+            "requestfailed": self._on_failed,
+            "framenavigated": self._on_navigated,
+        }
+
+    def __enter__(self) -> "_NavLog":
+        for event, handler in self._handlers.items():
+            self._page.on(event, handler)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        for event, handler in self._handlers.items():
+            try:
+                self._page.remove_listener(event, handler)
+            except Exception:  # noqa: BLE001 - the page may be gone; nothing to detach then
+                logger.debug("removing %s listener failed", event, exc_info=True)
+
+    @property
+    def in_flight(self) -> bool:
+        return bool(self._pending)
+
+    def note(self, event: str, detail: str) -> None:
+        self._add(event, detail=detail)
+
+    def _add(self, event: str, url: str = "", **extra: Any) -> None:
+        self.events.append({"t": round(self._clock() - self._start, 3), "event": event,
+                            "url": url, **extra})  # fmt: skip
+
+    def _main_document(self, request: Any) -> bool:
+        try:  # request.frame raises for service-worker requests
+            return bool(request.is_navigation_request()) and request.frame == self._page.main_frame
+        except Exception:  # noqa: BLE001 - not a main-frame document then
+            return False
+
+    def _on_request(self, request: Any) -> None:
+        if self._main_document(request):
+            self.requests += 1
+            self._pending.append(request)
+            self._add("request", request.url)
+
+    def _on_response(self, response: Any) -> None:
+        request = response.request
+        if self._main_document(request):
+            self._drop(request)
+            self._add("response", response.url, status=response.status)
+
+    def _on_failed(self, request: Any) -> None:
+        if self._main_document(request):
+            self._drop(request)
+            self._add("failed", request.url, error=str(getattr(request, "failure", "")))
+
+    def _on_navigated(self, frame: Any) -> None:
+        if frame == self._page.main_frame:
+            self._add("committed", frame.url)
+
+    def _drop(self, request: Any) -> None:
+        self._pending = [r for r in self._pending if r is not request]
+
+    def statuses(self) -> list[int]:
+        return [e["status"] for e in self.events if e["event"] == "response"]
+
+    def chain(self, max_chars: int = 120) -> str:
+        """Document hops for an error message, newest last: "403 /a -> 200 /b x3 -> ? /c"
+        ("? " = no response yet; "xN" = the same hop N times in a row, e.g. a reload loop)."""
+        raw: list[str] = []
+        for e in self.events:
+            if e["event"] == "request":
+                raw.append(f"? {_short_url(e['url'])}")
+            elif e["event"] == "response" and raw:
+                raw[-1] = f"{e['status']} {_short_url(e['url'])}"
+        counted: list[list[Any]] = []  # [hop, times]
+        for hop in raw:
+            if counted and counted[-1][0] == hop:
+                counted[-1][1] += 1
+            else:
+                counted.append([hop, 1])
+        hops = [hop if times == 1 else f"{hop} x{times}" for hop, times in counted]
+        text = " -> ".join(hops)
+        while len(text) > max_chars and len(hops) > 1:
+            hops.pop(0)
+            text = "... -> " + " -> ".join(hops)
+        return text[-max_chars:]
+
+
+def _settle_and_read(page: Any, nav: _NavLog, clock: Callable[[], float]) -> str:
+    """Wait until the main frame stops navigating, then return its HTML.
+
+    Per attempt: wait for any in-flight navigation to get its response, wait for "load", give
+    client-side redirects SETTLE_QUIET_MS to start, read. If a navigation started meanwhile, or
+    Playwright says the page is navigating, try again. Raises _NotSettled when the budget or the
+    attempts run out; any other error propagates unchanged."""
+    start = clock()
+    last_error: BaseException | None = None
+
+    def remaining_ms() -> float:
+        return (SETTLE_BUDGET_S - (clock() - start)) * 1000
+
+    attempt = 0
+    while attempt < SETTLE_MAX_ATTEMPTS and remaining_ms() > 0:
+        attempt += 1
+        try:
+            while nav.in_flight and remaining_ms() > 0:
+                page.wait_for_timeout(min(NAV_POLL_MS, remaining_ms()))
+            seen = nav.requests
+            try:
+                # Never 0: Playwright reads timeout=0 as "wait forever".
+                load_ms = max(1.0, min(SETTLE_LOAD_WAIT_MS, remaining_ms()))
+                page.wait_for_load_state("load", timeout=load_ms)
+            except Exception as exc:
+                if not _is_timeout(exc):
+                    raise
+                nav.note("load_timeout", f"no load event within {load_ms:.0f} ms")
+            page.wait_for_timeout(SETTLE_QUIET_MS)
+            if nav.requests != seen or nav.in_flight:
+                continue  # the site navigated again: wait for the new document
+            html = page.content()
+            if nav.requests != seen:
+                continue  # navigated while we read: that HTML belongs to a dying document
+            return html
+        except Exception as exc:
+            if not _is_navigation_race(exc):
+                raise
+            last_error = exc
+            nav.note("read_retry", _first_line(exc))
+    raise _NotSettled(clock() - start, attempt, last_error)
 
 
 class RateLimiter:
@@ -374,6 +627,9 @@ class BrowserFetcher:
         self._headed: set[str] = set()
         self._display: str | None = None
         self._solve_url: str | None = None  # the page the headed window is opened on
+        self._clock: Callable[[], float] = time.monotonic  # injectable for tests
+        # Snapshots of blocked/failed pages, next to the profiles: <data>/debug/<site>/.
+        self.debug_dir = browser_dir.parent / "debug"
 
     def _context(self, site: str) -> Any:
         if site in self._contexts:
@@ -452,22 +708,190 @@ class BrowserFetcher:
         return display.SCRAPE_DISPLAY_NAME
 
     def fetch(self, site: str, url: str) -> FetchedPage:
-        """Load one page. Raises SiteBlocked on a block; other errors propagate."""
+        """Load one page (one goto; redirects the site does by itself are followed) and read it
+        once it stopped navigating. The status that counts is the FINAL document's.
+
+        Raises SiteBlocked on a block, FetchError when the page cannot be read; both save a
+        debug snapshot under debug_dir first. Every fetch writes one `event=fetch` log line."""
         self.limiter.wait(site)
         ctx = self._context(site)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        logger.info("fetch site=%r url=%s", site, url)
-        response = page.goto(url, wait_until="domcontentloaded")
-        # Give client-side redirects / challenge scripts a moment before reading the DOM.
-        page.wait_for_timeout(1000)
-        status = response.status if response is not None else 0
-        html = page.content()
-        reason = detect_block(status, html)
-        if reason:
-            raise SiteBlocked(reason, url=page.url)
-        if status >= 400:
-            raise RuntimeError(f"HTTP {status} for {url}")
-        return FetchedPage(url=page.url, status=status, html=html)
+        logger.debug("fetch start site=%s url=%s", site, url)
+        started = self._clock()
+        html: str | None = None
+        with _NavLog(page, self._clock) as nav:
+            try:
+                try:
+                    response = page.goto(url, wait_until="domcontentloaded")
+                    goto_status = response.status if response is not None else 0
+                except Exception as exc:
+                    # The site's own redirect replaced our navigation: settle on the new one.
+                    # (Chromium reports that either as "interrupted by another navigation" or
+                    # as a bare ERR_ABORTED; the latter only counts if a new request was seen.)
+                    aborted_by_site = "net::ERR_ABORTED" in str(exc) and nav.requests > 1
+                    if not (_is_navigation_race(exc) or aborted_by_site):
+                        raise
+                    nav.note("goto_interrupted", _first_line(exc))
+                    goto_status = 0
+                settle_start = self._clock()
+                html = _settle_and_read(page, nav, self._clock)
+            except _NotSettled as exc:
+                statuses = nav.statuses()
+                last = statuses[-1] if statuses else 0
+                message = (
+                    f"page kept navigating for {exc.elapsed:.0f} s "
+                    f"({nav.requests} navigations: {nav.chain()})"
+                )
+                snap = self._fail_snapshot(site, url, page, nav, started, "navigating", exc, last)
+                if last in BLOCK_STATUSES:  # e.g. a challenge page that keeps reloading itself
+                    raise SiteBlocked(f"HTTP {last}, {message}{snap}", url=page.url) from None
+                raise FetchError(message + snap) from exc.last_error
+            except Exception as exc:
+                snap = self._fail_snapshot(site, url, page, nav, started, "error", exc, 0)
+                raise FetchError(f"{type(exc).__name__}: {_first_line(exc)}{snap}") from exc
+            statuses = nav.statuses()
+            first_status = goto_status or (statuses[0] if statuses else 0)
+            status = statuses[-1] if statuses else goto_status
+            reason = detect_block(status, html)
+            outcome = "blocked" if reason else "http_error" if status >= 400 else "ok"
+            info = {
+                "site": site,
+                "url": url,
+                "final_url": page.url,
+                "status_first": first_status,
+                "status_final": status,
+                "navigations": nav.requests,
+                "settle_s": round(self._clock() - settle_start, 2),
+                "html_len": len(html),
+                "title": _html_title(html),
+                "block": reason,
+                "outcome": outcome,
+            }
+            snap = ""
+            # Delisted pages (404/410) are routine: logged, but no snapshot, so they never push
+            # the blocked / not-settled snapshots that matter out of the per-site cap.
+            if outcome != "ok" and (reason or status not in ROUTINE_HTTP_ERRORS):
+                snap = self._snapshot(site, page, nav, html, reason or f"http-{status}", info)
+            self._log_fetch(info, snap)
+            if reason:
+                raise SiteBlocked(reason + _snap_note(snap), url=page.url)
+            if status >= 400:
+                # Short URL: the snapshot path must survive run_sources.error's 300 characters.
+                raise FetchError(f"HTTP {status} for {_short_url(url)}{_snap_note(snap)}")
+            return FetchedPage(url=page.url, status=status, html=html)
+
+    # ---- debugging aids --------------------------------------------------------------------
+
+    def _log_fetch(self, info: dict[str, Any], snapshot: str) -> None:
+        """The one structured line per fetch. No headers or cookies, ever."""
+        logger.info(
+            "event=fetch site=%s url=%s final_url=%s status_first=%s status_final=%s "
+            "navigations=%s settle_s=%s html_len=%s title=%r block=%s outcome=%s snapshot=%s",
+            info["site"], info["url"], info["final_url"], info["status_first"],
+            info["status_final"], info["navigations"], info["settle_s"], info["html_len"],
+            info["title"], info["block"], info["outcome"], snapshot or "-",
+        )  # fmt: skip
+
+    def _fail_snapshot(
+        self,
+        site: str,
+        url: str,
+        page: Any,
+        nav: _NavLog,
+        started: float,
+        outcome_slug: str,
+        exc: BaseException,
+        status_final: int,
+    ) -> str:
+        """Snapshot + log line for a fetch that raised. Returns the " — snapshot …" suffix for the
+        error message ("" if no snapshot could be written)."""
+        cause = exc.last_error if isinstance(exc, _NotSettled) and exc.last_error else exc
+        statuses = nav.statuses()
+        info = {
+            "site": site,
+            "url": url,
+            "final_url": _safe(lambda: page.url),
+            "status_first": statuses[0] if statuses else 0,
+            "status_final": status_final or (statuses[-1] if statuses else 0),
+            "navigations": nav.requests,
+            # Settle time for a page that never settled, else the time the fetch took.
+            "settle_s": round(
+                exc.elapsed if isinstance(exc, _NotSettled) else self._clock() - started, 2
+            ),
+            "html_len": 0,
+            "title": "",
+            "block": None,
+            "outcome": "not_settled" if outcome_slug == "navigating" else "error",
+            "exception_type": type(cause).__name__,
+            "exception": str(cause)[:2000],
+        }
+        slug = outcome_slug if outcome_slug == "navigating" else f"error-{type(cause).__name__}"
+        snap = self._snapshot(site, page, nav, None, slug, info)
+        self._log_fetch(info, snap)
+        return _snap_note(snap)
+
+    def _snapshot(
+        self,
+        site: str,
+        page: Any,
+        nav: _NavLog,
+        html: str | None,
+        reason: str,
+        info: dict[str, Any],
+    ) -> str:
+        """Save <debug_dir>/<site>/<UTC time>-<reason>.html/.json/.png for later debugging and
+        return its path relative to the data folder (e.g. "debug/aruodas/…html"), or "" if
+        anything went wrong. Never raises: it must not mask the error being reported."""
+        try:
+            folder = self.debug_dir / site
+            folder.mkdir(parents=True, exist_ok=True)
+            stem = f"{_utc_stamp()}-{_slug(reason)}"
+            meta: dict[str, Any] = {
+                "saved_at": datetime.now(UTC).isoformat(),
+                "requested_url": info.get("url"),
+                **info,
+                "user_agent": None,
+                "webdriver": None,
+                "navigation_chain": nav.chain(max_chars=2000),
+                "navigation_events": nav.events,  # every request/response/commit with its time
+            }
+            # One round trip, so both values come from the same document (or neither).
+            # An evaluate started while a navigation is in flight dies when it commits, so wait
+            # for the commit first (bounded) and try a few times on a page that keeps reloading.
+            identity = None
+            for _ in range(3):
+                for _poll in range(8):
+                    if not nav.in_flight:
+                        break
+                    _safe(lambda: page.wait_for_timeout(NAV_POLL_MS))
+                identity = _safe(lambda: page.evaluate(BROWSER_IDENTITY_JS))
+                if identity is not None:
+                    break
+            if isinstance(identity, dict):
+                meta["user_agent"] = identity.get("userAgent")
+                meta["webdriver"] = identity.get("webdriver")
+            if html is None:  # the fetch failed before reading: try once more, best effort
+                try:
+                    html = page.content()
+                except Exception as exc:  # noqa: BLE001 - the page may still be navigating
+                    meta["html_error"] = _first_line(exc)
+                    html = f"<!-- page content unavailable: {_first_line(exc)} -->"
+                meta["html_len"], meta["title"] = len(html), _html_title(html)
+            (folder / f"{stem}.html").write_text(html, encoding="utf-8")
+            try:
+                page.screenshot(
+                    path=str(folder / f"{stem}.png"), timeout=SNAPSHOT_SCREENSHOT_TIMEOUT_MS
+                )
+            except Exception as exc:  # noqa: BLE001 - a screenshot is a bonus
+                meta["screenshot_error"] = _first_line(exc)
+            (folder / f"{stem}.json").write_text(
+                json.dumps(meta, indent=2, default=str), encoding="utf-8"
+            )
+            _prune_snapshots(folder, SNAPSHOT_KEEP)
+            return f"{self.debug_dir.name}/{site}/{stem}.html"
+        except Exception:  # noqa: BLE001 - debugging aid only, never mask the real error
+            logger.warning("event=debug_snapshot_failed site=%s", site, exc_info=True)
+            return ""
 
     # ---- manual CAPTCHA solve (M5) ---------------------------------------------------------
 
@@ -491,8 +915,25 @@ class BrowserFetcher:
         if ctx is None or not ctx.pages:
             return "browser window is gone"
         page = ctx.pages[0]
-        page.wait_for_timeout(1000)  # let a just-solved challenge finish redirecting
-        return detect_block(200, page.content())
+        # A just-solved challenge typically reloads or redirects: settle like fetch does.
+        with _NavLog(page, self._clock) as nav:
+            try:
+                html = _settle_and_read(page, nav, self._clock)
+            except _NotSettled as exc:
+                reason = f"page kept navigating for {exc.elapsed:.0f} s ({nav.chain()})"
+                info = {"site": site, "url": _safe(lambda: page.url), "outcome": "not_settled"}
+                self._snapshot(site, page, nav, None, "solve-navigating", info)
+                return reason
+            statuses = nav.statuses()
+            # No navigation during the check: the document the human sees is judged by content.
+            reason = detect_block(statuses[-1] if statuses else 200, html)
+            if reason:
+                info = {"site": site, "url": _safe(lambda: page.url), "block": reason,
+                        "status_final": statuses[-1] if statuses else None,
+                        "outcome": "solve_still_blocked"}  # fmt: skip
+                snap = self._snapshot(site, page, nav, html, "solve-" + reason, info)
+                logger.info("event=solve_check site=%s block=%s snapshot=%s", site, reason, snap)
+            return reason
 
     def end_solve(self, site: str) -> None:
         """Close the solve window. The next fetch reopens the profile the normal way: headed for

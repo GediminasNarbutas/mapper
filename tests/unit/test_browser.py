@@ -846,3 +846,414 @@ def test_early_exit_error_quotes_what_chromium_printed(tmp_path) -> None:
     proc.exited = True
     with pytest.raises(RuntimeError, match=r"Chromium said: .*Missing X server"):
         _wait_for_debug_port(proc, 1, 60.0, tmp_path / "aruodas", log)
+
+
+# ---- settling a page that navigates by itself (PerimeterX reloads, client-side redirects) ------
+#
+# FakePage plays a scripted site: `docs` are the documents the main frame goes through, in order
+# (the first one is what goto loads). Each content() call takes the next word of `reads`:
+#   "ok"         -> returns the current document's HTML
+#   "navigating" -> the site starts its next navigation and content() fails like Playwright does;
+#                   the navigation completes during the following wait_for_timeout.
+# `redirect_on_wait` lists the wait_for_timeout calls (0-based) during which the site performs a
+# complete client-side navigation (e.g. location.href = ... in a load handler).
+
+NAVIGATING = (
+    "Page.content: Unable to retrieve content because the page is navigating and changing the "
+    "content."
+)
+
+
+class FakePlaywrightError(Exception):
+    pass
+
+
+class FakeTimeout(Exception):
+    pass
+
+
+FakeTimeout.__name__ = "TimeoutError"  # how browser.py recognises Playwright's TimeoutError
+
+
+class _Frame:
+    url = "about:blank"
+
+
+class _Request:
+    def __init__(self, url: str, frame: _Frame) -> None:
+        self.url = url
+        self.frame = frame
+
+    def is_navigation_request(self) -> bool:
+        return True
+
+
+class _Response:
+    def __init__(self, request: _Request, status: int) -> None:
+        self.request = request
+        self.frame = request.frame
+        self.url = request.url
+        self.status = status
+
+
+class FakePage:
+    def __init__(
+        self,
+        clock: FakeClock,
+        docs: list[tuple[str, int, str]],
+        reads: list[str],
+        redirect_on_wait: tuple[int, ...] = (),
+        goto_error: str | None = None,
+        screenshot_fails: bool = False,
+    ) -> None:
+        self.clock = clock
+        self.docs = docs
+        self.reads = list(reads)
+        self.redirect_on_wait = redirect_on_wait
+        self.goto_error = goto_error
+        self.screenshot_fails = screenshot_fails
+        self.main_frame = _Frame()
+        self.listeners: dict[str, list] = {}
+        self.doc = -1  # index of the committed document
+        self.pending: tuple[_Request, int] | None = None
+        self.waits = 0
+        self.content_calls = 0
+
+    # -- the Playwright surface browser.py uses
+    def on(self, event: str, handler) -> None:
+        self.listeners.setdefault(event, []).append(handler)
+
+    def remove_listener(self, event: str, handler) -> None:
+        self.listeners[event].remove(handler)
+
+    @property
+    def url(self) -> str:
+        return self.main_frame.url
+
+    def goto(self, url: str, wait_until: str = "load"):
+        response = self._navigate()
+        if self.goto_error:
+            self._start_next()
+            raise FakePlaywrightError(self.goto_error)
+        return response
+
+    def wait_for_load_state(self, state: str = "load", timeout: float | None = None) -> None:
+        assert timeout is None or timeout > 0  # 0 would mean "no timeout" in Playwright
+
+    def wait_for_timeout(self, ms: float) -> None:
+        self.clock.now += ms / 1000
+        if self.pending:
+            self._finish_pending()
+        if self.waits in self.redirect_on_wait:
+            self._navigate()
+        self.waits += 1
+
+    def content(self) -> str:
+        self.content_calls += 1
+        word = self.reads.pop(0) if self.reads else "navigating"
+        if word == "navigating":
+            self._start_next()
+            raise FakePlaywrightError(NAVIGATING)
+        if word != "ok":
+            raise FakePlaywrightError(word)
+        return self.docs[self.doc][2]
+
+    def evaluate(self, script: str):
+        assert "navigator.userAgent" in script and "navigator.webdriver" in script
+        return {"userAgent": "FakeChrome/1", "webdriver": False}
+
+    def screenshot(self, path: str, timeout: float) -> None:
+        if self.screenshot_fails:
+            raise FakePlaywrightError("screenshot failed")
+        Path(path).write_bytes(b"png")
+
+    # -- scripted site behaviour
+    def _emit(self, event: str, arg) -> None:
+        for handler in list(self.listeners.get(event, [])):
+            handler(arg)
+
+    def _next_doc(self) -> int:
+        # Past the end of `docs` the last document reloads itself (a page that never settles).
+        return min(self.doc + 1, len(self.docs) - 1)
+
+    def _start_next(self) -> None:
+        index = self._next_doc()
+        request = _Request(self.docs[index][0], self.main_frame)
+        self.pending = (request, index)
+        self._emit("request", request)
+
+    def _finish_pending(self) -> _Response:
+        request, index = self.pending
+        self.pending = None
+        response = _Response(request, self.docs[index][1])
+        self._emit("response", response)
+        self.doc = index
+        self.main_frame.url = request.url
+        self._emit("framenavigated", self.main_frame)
+        return response
+
+    def _navigate(self) -> _Response:
+        self._start_next()
+        return self._finish_pending()
+
+
+class _PageCtx:
+    def __init__(self, page: FakePage) -> None:
+        self.pages = [page]
+
+    def close(self) -> None:
+        pass
+
+
+LISTINGS = "<html><head><title>Listings</title></head><body>listing</body></html>"
+CHALLENGE = "<html><title>Checking</title><body>please wait</body></html>"
+
+
+def _settle_fetcher(tmp_path, page: FakePage, clock: FakeClock) -> BrowserFetcher:
+    fetcher = BrowserFetcher(
+        tmp_path / "browser", limiter=RateLimiter(min_delay=0, jitter=0, sleep=lambda s: None)
+    )
+    fetcher._clock = clock.clock
+    fetcher._contexts["aruodas"] = _PageCtx(page)
+    return fetcher
+
+
+def _snapshots(tmp_path, suffix: str) -> list[Path]:
+    return sorted((tmp_path / "debug" / "aruodas").glob(f"*{suffix}"))
+
+
+def test_fetch_retries_the_read_when_the_page_is_navigating(tmp_path) -> None:
+    # The production failure: the 403 challenge page redirected while we read it.
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 403, CHALLENGE), ("https://x.lt/b", 200, LISTINGS)]
+    page = FakePage(clock, docs, reads=["navigating", "ok"])
+    got = _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    assert got.html == LISTINGS
+    assert got.url == "https://x.lt/b"
+    assert got.status == 200  # the final document's status, not the first 403
+
+
+def test_a_client_side_redirect_during_the_quiet_wait_is_followed(tmp_path) -> None:
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 403, CHALLENGE), ("https://x.lt/b", 200, LISTINGS)]
+    page = FakePage(clock, docs, reads=["ok", "ok"], redirect_on_wait=(0,))
+    got = _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    assert (got.status, got.url, got.html) == (200, "https://x.lt/b", LISTINGS)
+
+
+def test_a_redirect_to_a_block_page_is_judged_by_the_final_status(tmp_path) -> None:
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 200, LISTINGS), ("https://x.lt/denied", 403, CHALLENGE)]
+    page = FakePage(clock, docs, reads=["ok"], redirect_on_wait=(0,))
+    with pytest.raises(SiteBlocked) as info:
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    assert info.value.reason.startswith("HTTP 403")
+    assert info.value.url == "https://x.lt/denied"
+    assert "snapshot debug/aruodas/" in info.value.reason
+    assert len(_snapshots(tmp_path, ".html")) == 1
+
+
+def test_goto_interrupted_by_the_sites_own_redirect_is_recovered(tmp_path) -> None:
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 302, ""), ("https://x.lt/b", 200, LISTINGS)]
+    interrupted = 'Page.goto: Navigation to "https://x.lt/a" is interrupted by another navigation'
+    page = FakePage(clock, docs, reads=["ok"], goto_error=interrupted)
+    got = _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    assert (got.status, got.html) == (200, LISTINGS)
+
+
+def test_a_page_that_never_settles_fails_clearly_with_a_snapshot(tmp_path) -> None:
+    from app.scraping.browser import SETTLE_MAX_ATTEMPTS, FetchError
+
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 200, CHALLENGE), ("https://x.lt/b", 200, CHALLENGE)]
+    page = FakePage(clock, docs, reads=[])  # every read hits a new navigation
+    with pytest.raises(FetchError) as info:
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    message = str(info.value)
+    assert message.startswith("page kept navigating for ")
+    assert "navigations: " in message and "/b" in message
+    assert "snapshot debug/aruodas/" in message and message.endswith("-navigating.html")
+    assert "Unable to retrieve content" not in message  # not the raw Playwright text
+    assert len(message) <= 300  # run_sources.error keeps 300 characters
+    assert page.content_calls <= 10  # bounded attempts
+    [sidecar] = _snapshots(tmp_path, ".json")
+    import json
+
+    meta = json.loads(sidecar.read_text())
+    assert meta["requested_url"] == "https://x.lt/a"
+    assert meta["outcome"] == "not_settled"
+    assert meta["exception_type"] == "FakePlaywrightError"
+    assert meta["user_agent"] == "FakeChrome/1" and meta["webdriver"] is False
+    assert [e["event"] for e in meta["navigation_events"]][:3] == [
+        "request",
+        "response",
+        "committed",
+    ]
+    assert all("t" in e for e in meta["navigation_events"])
+    assert meta["navigations"] >= SETTLE_MAX_ATTEMPTS  # the count, not the event list
+    assert meta["navigation_chain"].endswith("? /b")
+    assert _snapshots(tmp_path, ".png")
+
+
+def test_never_settling_on_a_403_is_a_block_so_a_human_can_solve_it(tmp_path) -> None:
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 403, CHALLENGE)]  # the challenge page keeps reloading itself
+    page = FakePage(clock, docs, reads=[])
+    with pytest.raises(SiteBlocked) as info:
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    assert info.value.reason.startswith("HTTP 403, page kept navigating for ")
+    assert info.value.url == "https://x.lt/a"
+
+
+def test_other_page_errors_are_not_retried_and_keep_their_cause(tmp_path) -> None:
+    from app.scraping.browser import FetchError
+
+    clock = FakeClock()
+    page = FakePage(clock, [("https://x.lt/a", 200, LISTINGS)], reads=["Target page closed\nlog"])
+    with pytest.raises(FetchError) as info:
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    import json
+
+    [sidecar] = _snapshots(tmp_path, ".json")
+    events = [e["event"] for e in json.loads(sidecar.read_text())["navigation_events"]]
+    assert "read_retry" not in events  # (the 2nd content() call is the snapshot's own read)
+    assert str(info.value).startswith("FakePlaywrightError: Target page closed — snapshot debug/")
+    assert isinstance(info.value.__cause__, FakePlaywrightError)
+
+
+def test_a_failing_snapshot_never_masks_the_original_error(tmp_path) -> None:
+    clock = FakeClock()
+    (tmp_path / "debug").write_text("a file where the folder should be")  # mkdir will fail
+    page = FakePage(clock, [("https://x.lt/a", 403, CHALLENGE)], reads=["ok"])
+    with pytest.raises(SiteBlocked) as info:
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    assert info.value.reason == "HTTP 403"
+
+
+def test_a_failing_screenshot_still_writes_html_and_sidecar(tmp_path) -> None:
+    clock = FakeClock()
+    page = FakePage(
+        clock, [("https://x.lt/a", 403, CHALLENGE)], reads=["ok"], screenshot_fails=True
+    )
+    with pytest.raises(SiteBlocked):
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    [html] = _snapshots(tmp_path, ".html")
+    assert html.read_text() == CHALLENGE
+    assert _snapshots(tmp_path, ".json") and not _snapshots(tmp_path, ".png")
+
+
+def test_snapshots_keep_only_the_newest_per_site(tmp_path) -> None:
+    from app.scraping.browser import SNAPSHOT_KEEP, _prune_snapshots
+
+    folder = tmp_path / "debug" / "aruodas"
+    folder.mkdir(parents=True)
+    stems = [f"20261204T1428{i:02d}000Z-http-403" for i in range(SNAPSHOT_KEEP + 5)]
+    for stem in stems:
+        for suffix in (".html", ".json", ".png"):
+            (folder / f"{stem}{suffix}").write_text("x")
+    _prune_snapshots(folder, SNAPSHOT_KEEP)
+    left = sorted({p.name.split(".")[0] for p in folder.iterdir()})
+    assert left == stems[-SNAPSHOT_KEEP:]
+    assert len(list(folder.iterdir())) == SNAPSHOT_KEEP * 3
+
+
+def test_fetch_logs_one_structured_line(tmp_path, caplog) -> None:
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 403, CHALLENGE), ("https://x.lt/b", 200, LISTINGS)]
+    page = FakePage(clock, docs, reads=["navigating", "ok"])
+    with caplog.at_level("INFO", logger="app.scraping.browser"):
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/a")
+    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("event=fetch ")]
+    for part in (
+        "site=aruodas",
+        "url=https://x.lt/a",
+        "final_url=https://x.lt/b",
+        "status_first=403",
+        "status_final=200",
+        "navigations=2",
+        "settle_s=",
+        f"html_len={len(LISTINGS)}",
+        "title='Listings'",
+        "block=None",
+        "outcome=ok",
+    ):
+        assert part in line
+    assert not _snapshots(tmp_path, ".html")  # a good page leaves no snapshot
+
+
+def test_html_title_is_extracted_and_truncated() -> None:
+    from app.scraping.browser import _html_title
+
+    assert _html_title("<html><TITLE lang='lt'> Skelbimai \n</TITLE>") == "Skelbimai"
+    assert _html_title("<p>no title</p>") == ""
+    assert len(_html_title("<title>" + "x" * 500 + "</title>")) <= 80
+
+
+def test_solve_check_survives_a_page_that_is_still_redirecting(tmp_path) -> None:
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 403, CHALLENGE), ("https://x.lt/b", 200, LISTINGS)]
+    page = FakePage(clock, docs, reads=["navigating", "ok"])
+    page._navigate()  # the human solved on document a
+    fetcher = _settle_fetcher(tmp_path, page, clock)
+    assert fetcher.solve_check("aruodas") is None
+
+
+def test_solve_check_judges_the_document_it_ended_on(tmp_path) -> None:
+    clock = FakeClock()
+    docs = [("https://x.lt/a", 200, LISTINGS), ("https://x.lt/denied", 403, CHALLENGE)]
+    page = FakePage(clock, docs, reads=["ok"], redirect_on_wait=(0,))
+    page._navigate()
+    page.waits = 0
+    reason = _settle_fetcher(tmp_path, page, clock).solve_check("aruodas")
+    assert reason is not None and reason.startswith("HTTP 403")
+
+
+def test_solve_check_reports_a_page_that_never_settles(tmp_path) -> None:
+    clock = FakeClock()
+    page = FakePage(clock, [("https://x.lt/a", 200, CHALLENGE)], reads=[])
+    page._navigate()
+    reason = _settle_fetcher(tmp_path, page, clock).solve_check("aruodas")
+    assert reason is not None and reason.startswith("page kept navigating")
+
+
+def test_navigation_chain_collapses_a_reload_loop() -> None:
+    from app.scraping.browser import _NavLog
+
+    clock = FakeClock()
+    page = FakePage(clock, [("https://x.lt/a", 403, ""), ("https://x.lt/b", 200, "")], reads=[])
+    with _NavLog(page, clock.clock) as nav:
+        for _ in range(5):
+            page._navigate()  # a, then b four times (b reloads itself)
+        page._start_next()  # one more, still without a response
+    assert nav.chain() == "403 /a -> 200 /b x4 -> ? /b"
+    assert nav.requests == 6 and nav.in_flight
+    assert page.listeners == {k: [] for k in page.listeners}  # listeners detached on exit
+
+
+def test_http_error_message_keeps_the_snapshot_path_within_300_chars(tmp_path) -> None:
+    from app.scraping.browser import FetchError
+
+    clock = FakeClock()
+    url = "https://x.lt/" + "very-long-path/" * 30 + "?q=" + "x" * 200
+    page = FakePage(clock, [(url, 500, LISTINGS)], reads=["ok"])
+    with pytest.raises(FetchError) as info:
+        _settle_fetcher(tmp_path, page, clock).fetch("aruodas", url)
+    stored = f"FetchError: {info.value}"[:300]  # what runner._short_error keeps
+    assert stored.startswith("FetchError: HTTP 500 for /very-long-path/")
+    assert stored.endswith("-http-500.html")
+    [html] = _snapshots(tmp_path, ".html")
+    assert html.name in stored
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_a_delisted_page_is_logged_but_not_snapshotted(tmp_path, caplog, status) -> None:
+    from app.scraping.browser import FetchError
+
+    clock = FakeClock()
+    page = FakePage(clock, [("https://x.lt/gone", status, LISTINGS)], reads=["ok"])
+    with caplog.at_level("INFO", logger="app.scraping.browser"):
+        with pytest.raises(FetchError, match=f"HTTP {status} for /gone$"):
+            _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/gone")
+    assert f"status_final={status}" in caplog.text and "outcome=http_error" in caplog.text
+    assert not (tmp_path / "debug").exists()
