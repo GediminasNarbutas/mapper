@@ -367,6 +367,8 @@ def _group_and_filter_events(conn: Any, result: RunResult) -> None:
     <sites>". "also on <sites>" lists newer members. Price drops are untouched: a drop on any
     member is news."""
     changed = repo.recompute_groups(conn)
+    # Members that just joined a group with a hand-placed position take it over.
+    repo.spread_manual_locations(conn)
     kept = []
     for event in result.new_in_polygon:
         group_id = repo.get_group_id(conn, event.listing_id)
@@ -445,7 +447,11 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
     # address names. Set before the detail page/geocoder run: both use it (town name, geo box).
     raw.region = ctx.region or region_of_text(raw.address, raw.title)
 
-    if raw.lat is None and existing is not None and existing["geo_precision"] == "exact":
+    # A position the owner placed by hand is final: no detail page, no geocoding, no overwrite.
+    manual = existing is not None and existing["location_manual_at"] is not None
+    if manual:
+        pass
+    elif raw.lat is None and existing is not None and existing["geo_precision"] == "exact":
         raw.lat, raw.lon = existing["lat"], existing["lon"]  # coordinates never change; reuse
     elif (
         raw.lat is None
@@ -470,7 +476,7 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         raw.region = kept
     region = raw.region
 
-    geo = ctx.geocoder.resolve(raw)
+    geo = None if manual else ctx.geocoder.resolve(raw)
     if geo is not None:
         lat, lon, precision = geo
     elif existing is not None:
@@ -532,7 +538,7 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
     old_price = existing["price"]
     price_differs = values["price"] is not None and values["price"] != old_price
     repo.update_listing(
-        ctx.conn, existing["id"], values, values["price"] if price_differs else None
+        ctx.conn, existing["id"], values, values["price"] if price_differs else None, manual
     )
     if any(values[k] != existing[k] for k in _TRACKED):
         res.updated += 1

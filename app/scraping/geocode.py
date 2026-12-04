@@ -57,22 +57,51 @@ def settlement_centroid(*texts: str | None) -> tuple[float, float] | None:
     return None
 
 
+class Throttle:
+    """Keeps calls at least MIN_INTERVAL_S apart. Nominatim's policy is per client, not per
+    object, so the app has ONE of these (PROCESS_THROTTLE) shared by the scrape run's geocoder
+    and by the API's address lookups."""
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._clock = clock
+        self._sleep = sleep
+        self._last_request: float | None = None
+        self._lock = threading.Lock()
+
+    def wait(self) -> None:
+        """Block until a request may be sent, and count it as sent."""
+        with self._lock:
+            if self._last_request is not None:
+                wait = MIN_INTERVAL_S - (self._clock() - self._last_request)
+                if wait > 0:
+                    self._sleep(wait)
+            self._last_request = self._clock()
+
+
+PROCESS_THROTTLE = Throttle()
+
+
 class Geocoder:
-    """Resolves RawListings to coordinates. Holds the HTTP client and the rate-limit clock."""
+    """Resolves RawListings to coordinates. Holds the HTTP client; requests go through the
+    process-wide throttle unless a test passes its own clock/sleep."""
 
     def __init__(
         self,
         conn: sqlite3.Connection,
         client: httpx.Client | None = None,
-        clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.conn = conn
         self.client = client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
-        self._clock = clock
-        self._sleep = sleep
-        self._last_request: float | None = None
-        self._lock = threading.Lock()
+        if clock is None and sleep is None:
+            self._throttle = PROCESS_THROTTLE
+        else:
+            self._throttle = Throttle(clock or time.monotonic, sleep or time.sleep)
         self._rate_limited = False  # set by an HTTP 429: no more Nominatim calls this run
 
     def resolve(self, listing: RawListing) -> tuple[float, float, str] | None:
@@ -130,12 +159,7 @@ class Geocoder:
         return point
 
     def _request(self, query: str, region: str | None = None) -> tuple[float, float] | None:
-        with self._lock:
-            if self._last_request is not None:
-                wait = MIN_INTERVAL_S - (self._clock() - self._last_request)
-                if wait > 0:
-                    self._sleep(wait)
-            self._last_request = self._clock()
+        self._throttle.wait()
         response = self.client.get(
             NOMINATIM_URL,
             params={"q": query, "format": "jsonv2", "countrycodes": "lt", "limit": 1},
@@ -157,3 +181,20 @@ class Geocoder:
 
     def close(self) -> None:
         self.client.close()
+
+
+def lookup(
+    conn: sqlite3.Connection,
+    query: str,
+    region: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[float, float] | None:
+    """One address lookup for the API (the "Fix location" preview): the same cache, region-box
+    check and process-wide rate limit as a scrape run. None = not found or Nominatim unavailable.
+    The caller passes its own short-lived `conn`; a `client` made here is closed again."""
+    geocoder = Geocoder(conn, client=client)
+    try:
+        return geocoder._nominatim(query, region)  # noqa: SLF001 - same module
+    finally:
+        if client is None:
+            geocoder.close()

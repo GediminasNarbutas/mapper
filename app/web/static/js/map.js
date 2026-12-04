@@ -36,11 +36,13 @@ window.mapperMarkers = (function () {
 
   // Look of a pin comes entirely from CSS classes (see app.css):
   // colour+shape = type, dashed hollow = approximate location, red badge = price drop,
-  // yellow ring = new since last visit, faded = removed, muted + bell badge = price alerts ignored.
+  // yellow ring = new since last visit, faded = removed, muted + bell badge = price alerts ignored,
+  // blue rim = location corrected by hand.
   function iconFor(listing) {
     const classes = ["pin"];
     if (KNOWN_TYPES.includes(listing.type)) classes.push("pin-" + listing.type);
     if (listing.geo_precision === "approx") classes.push("pin-approx");
+    if (listing.location_manual) classes.push("pin-manual");
     if (listing.price_dropped) classes.push("pin-drop");
     if (window.mapperVisit.isNew(listing)) classes.push("pin-new");
     if (listing.removed_at) classes.push("pin-removed");
@@ -111,6 +113,7 @@ window.mapperMarkers = (function () {
     if (listing.address) body.appendChild(el("div", "card-address", listing.address));
     const meta = [listing.group_size > 1 ? listing.group_sources.join(", ") : listing.source];
     if (listing.geo_precision === "approx") meta.push("approximate location");
+    if (listing.location_manual) meta.push("location corrected");
     if (listing.removed_at) meta.push("removed");
     if (listing.price_alerts_ignored) meta.push("price alerts ignored");
     body.appendChild(el("div", "card-meta", meta.join(" · ")));
@@ -150,6 +153,26 @@ window.mapperMarkers = (function () {
     return wrap;
   }
 
+  // "Fix location": starts js/locate.js on this listing. Refusals (area being edited) show under it.
+  function buildLocateButton(listing) {
+    const wrap = el("div", "card-locate");
+    const button = el("button", "locate-btn", "Fix location");
+    button.type = "button";
+    button.title = "Move this property's pin: type an address or drag it. Kept across scrapes.";
+    const error = el("div", "error locate-error");
+    error.setAttribute("role", "alert");
+    button.addEventListener("click", () => {
+      error.textContent = "";
+      try {
+        window.mapperLocate.start(listing);
+      } catch (e) {
+        error.textContent = e.message;
+      }
+    });
+    wrap.append(button, error);
+    return wrap;
+  }
+
   // One line per ad of the property: its link plus "Not the same property", which splits that
   // ad out of the group for good (the server remembers it across scrape runs).
   function groupLine(sibling, error) {
@@ -183,6 +206,7 @@ window.mapperMarkers = (function () {
     splitError.setAttribute("role", "alert");
     body.appendChild(splitError);
     body.appendChild(buildAlertToggle(listing));
+    body.appendChild(buildLocateButton(listing));
     const history = el("div", "card-history");
     body.appendChild(history);
 

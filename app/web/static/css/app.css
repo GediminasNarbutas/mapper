@@ -318,6 +318,33 @@ input[type="checkbox"] {
   border-bottom: 0.5px solid var(--separator);
 }
 
+/* "Fix location" bar: same strip look as the region hint, shown while a pin is being moved. */
+#locate-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--tint-soft);
+  border-bottom: 0.5px solid var(--separator);
+  font-size: 15px;
+}
+
+#locate-bar[hidden],
+#locate-bar [hidden] {
+  display: none;
+}
+
+#locate-address {
+  flex: 1 1 260px;
+  min-width: 160px;
+}
+
+#locate-message {
+  color: var(--tint-text);
+  font-size: 13px;
+}
+
 /* No message -> no empty strip under the toolbar. */
 #status:empty {
   display: none;
@@ -916,6 +943,15 @@ body.resizing {
   border: 2px dashed var(--pin-color, #8e8e93);
 }
 
+/* Location corrected by hand: thick blue rim (also the pin being dragged in "Fix location"). */
+.pin-manual::before {
+  border: 3px solid var(--tint);
+}
+
+.locate-pin {
+  cursor: grab;
+}
+
 /* New since last visit: yellow ring around the shape. */
 .pin-new::before {
   box-shadow: 0 0 0 3px var(--yellow), 0 0 8px 3px rgba(255, 214, 10, 0.85);
@@ -974,6 +1010,12 @@ body.resizing {
 
 .alert-error {
   margin-top: 2px;
+}
+
+.locate-btn {
+  font-size: 13px;
+  padding: 4px 10px;
+  margin-top: 6px;
 }
 
 /* Highlight from hovering a list row (also applied to a cluster that hides the marker). */

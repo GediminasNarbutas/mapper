@@ -4,8 +4,9 @@ import httpx
 import pytest
 
 from app.db.connection import connect, migrate
+from app.scraping import geocode
 from app.scraping.base import RawListing
-from app.scraping.geocode import USER_AGENT, Geocoder, settlement_centroid
+from app.scraping.geocode import USER_AGENT, Geocoder, Throttle, lookup, settlement_centroid
 
 
 @pytest.fixture
@@ -213,4 +214,48 @@ def test_429_stops_nominatim_for_the_rest_of_the_run(conn) -> None:
     assert first is not None and first[2] == "approx"
     assert second is not None and second[2] == "approx"
     assert len(requests) == 1
+    assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0
+
+
+def test_the_one_second_clock_is_shared_by_every_geocoder_in_the_process(conn, monkeypatch) -> None:
+    # A run's Geocoder and an API lookup are different instances but one Nominatim client as far
+    # as the usage policy is concerned: together they must stay under 1 request per second.
+    sleeps: list[float] = []
+    ticks = iter([10.0, 10.2, 11.0])
+    monkeypatch.setattr(geocode, "PROCESS_THROTTLE", Throttle(lambda: next(ticks), sleeps.append))
+    first = Geocoder(conn, httpx.Client(transport=httpx.MockTransport(Nominatim([hit()]))))
+    second = Geocoder(conn, httpx.Client(transport=httpx.MockTransport(Nominatim([hit()]))))
+    first.resolve(listing(address="A g., Palanga"))
+    second.resolve(listing(address="B g., Palanga"))
+    assert sleeps == [pytest.approx(0.8)]
+
+
+def api_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler), headers={"User-Agent": USER_AGENT})
+
+
+@pytest.fixture
+def no_wait(monkeypatch) -> None:
+    monkeypatch.setattr(geocode, "PROCESS_THROTTLE", Throttle(lambda: 0.0, lambda s: None))
+
+
+def test_lookup_returns_the_point_and_caches_it(conn, no_wait) -> None:
+    handler = Nominatim([hit(55.93, 21.07)])
+    assert lookup(conn, "Vytauto g. 5, Palanga", "palanga", api_client(handler)) == (55.93, 21.07)
+    assert lookup(conn, "vytauto g. 5, palanga", "palanga", api_client(Nominatim([]))) == (
+        55.93,
+        21.07,
+    )
+    assert handler.requests[0].headers["user-agent"] == "mapper-local/1.0"
+
+
+def test_lookup_without_a_hit_or_outside_the_region_is_none(conn, no_wait) -> None:
+    assert lookup(conn, "Nera g., Palanga", "palanga", api_client(Nominatim([[]]))) is None
+    far = Nominatim([hit(54.69, 25.28)])  # a namesake street in Vilnius
+    assert lookup(conn, "Vytauto g., Palanga", "palanga", api_client(far)) is None
+
+
+def test_lookup_survives_a_network_failure(conn, no_wait) -> None:
+    down = Nominatim([httpx.ConnectError("down")])
+    assert lookup(conn, "A g., Palanga", "palanga", api_client(down)) is None
     assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0

@@ -187,7 +187,50 @@ def _street_only_match(
     return True
 
 
+def _scraped_view(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The row as the scraper saw it, for a listing the owner moved by hand (rows carrying
+    scraped_lat/scraped_lon); None for every other row, and when the scraped position was not
+    trustworthy (approx, or geocoded without a house number): such a position carries no distance
+    veto, so using it would let a vague guess outvote the owner's own point."""
+    if "scraped_lat" not in row.keys() or row["scraped_lat"] is None:  # noqa: SIM118 - sqlite Row
+        return None
+    view = {
+        **dict(row),
+        "lat": row["scraped_lat"],
+        "lon": row["scraped_lon"],
+        "geo_precision": row["scraped_geo_precision"],
+    }
+    address = street_and_number(row["address"])
+    if not _trusted_position(view, address is not None and address[1] is not None):
+        return None
+    return view
+
+
+_STRENGTH_RANK = {None: 0, "weak": 1, "strong": 2}
+
+
 def link_strength(a: Mapping[str, Any], b: Mapping[str, Any]) -> str | None:
+    """link_strength_at_positions, also tried with the SCRAPED position of a hand-moved side.
+    Typical case: a site's address geocodes to a wrong spot, the owner fixes the pin, and another
+    site's ad of the same property geocodes to the same wrong spot. The distance veto then only
+    holds when the effective AND the scraped positions are both too far away. Returns the
+    strongest result."""
+    best = _link_strength_at_positions(a, b)
+    if best == "strong":
+        return best
+    views_a = [a, *filter(None, [_scraped_view(a)])]
+    views_b = [b, *filter(None, [_scraped_view(b)])]
+    if len(views_a) == 1 and len(views_b) == 1:
+        return best
+    for view_a in views_a:
+        for view_b in views_b:
+            found = _link_strength_at_positions(view_a, view_b)
+            if _STRENGTH_RANK[found] > _STRENGTH_RANK[best]:
+                best = found
+    return best
+
+
+def _link_strength_at_positions(a: Mapping[str, Any], b: Mapping[str, Any]) -> str | None:
     """How firmly `a` and `b` (dict-like rows with source, type, price, area_m2, plot_ares,
     address, lat, lon, geo_precision) are the same property on two sites: "strong", "weak" or
     None (not duplicates). See the module docstring."""

@@ -36,6 +36,12 @@ bar, the listing table and the scrape status panel (listing data from a test scr
   of one site), or use "Not the same property" in a group popup; both are remembered across scrape
   runs. `POST /api/listings/duplicates` with `{"ids": [..2-50..]}` (same region),
   `POST /api/listings/{id}/split`.
+- **Manual location**: "Fix location" in a popup moves the pin by typed address (Find, Nominatim) or
+  by dragging; Save keeps it for the whole duplicate group across scrape runs (sites that join the
+  group later inherit it) and "Reset to scraped" undoes it. `POST /api/geocode` with
+  `{"address", "region"?}` previews an address (`{lat, lon, in_area}` or 404),
+  `PUT /api/listings/{id}/location` with `{"lat", "lon", "address"?}`,
+  `DELETE /api/listings/{id}/location`.
 - **Manual CAPTCHA solving**: when a site challenges the scraper, you get a Discord link, solve it
   in your browser through an embedded noVNC view, click Done, and the run continues.
 - **Hardened and private**: HTTP Basic auth on everything but `/health`, LAN-address and Host-header

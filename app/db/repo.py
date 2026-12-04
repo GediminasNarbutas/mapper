@@ -355,7 +355,8 @@ def list_runs(
 LISTING_COLUMNS = (
     "id, source, source_id, url, title, type, price, area_m2, plot_ares, rooms, address,"
     " lat, lon, geo_precision, thumbnail_path, first_seen, last_seen, removed_at,"
-    " missed_runs, in_polygon, detail_fetched_at, region"
+    " missed_runs, in_polygon, detail_fetched_at, region, location_manual_at, manual_address,"
+    " scraped_lat, scraped_lon, scraped_geo_precision"
 )
 
 
@@ -389,23 +390,38 @@ def insert_listing(conn: sqlite3.Connection, values: dict[str, Any]) -> int:
 
 
 def update_listing(
-    conn: sqlite3.Connection, listing_id: int, values: dict[str, Any], new_price: int | None
+    conn: sqlite3.Connection,
+    listing_id: int,
+    values: dict[str, Any],
+    new_price: int | None,
+    was_manual: bool = False,
 ) -> None:
     """Refresh a seen listing: new field values, last_seen, miss counter reset, removal cleared.
-    A price_history row is added only when `new_price` is given (the caller saw a change)."""
+    A price_history row is added only when `new_price` is given (the caller saw a change).
+    `was_manual`: the caller read the row as hand-placed, so its in_polygon verdict (judged on
+    that point) may be written; a point saved by the API after the caller's read is not touched."""
     now = _now()
     with conn:
         conn.execute(
             "UPDATE listings SET url = :url, title = :title, type = :type, price = :price,"
             " area_m2 = :area_m2, plot_ares = :plot_ares, rooms = :rooms, address = :address,"
-            " lat = :lat, lon = :lon, geo_precision = :geo_precision,"
-            " thumbnail_path = :thumbnail_path, in_polygon = :in_polygon,"
+            # A position the owner placed by hand is never replaced by what the scraper found.
+            " lat = CASE WHEN location_manual_at IS NULL THEN :lat ELSE lat END,"
+            " lon = CASE WHEN location_manual_at IS NULL THEN :lon ELSE lon END,"
+            " geo_precision = CASE WHEN location_manual_at IS NULL THEN :geo_precision"
+            " ELSE geo_precision END,"
+            " thumbnail_path = :thumbnail_path,"
+            # For a manual row the runner judged the stored point against the (possibly new)
+            # region's area: that verdict is kept, unless the point itself changed meanwhile.
+            " in_polygon = CASE WHEN location_manual_at IS NULL OR :was_manual"
+            " THEN :in_polygon ELSE in_polygon END,"
             " detail_fetched_at = :detail_fetched_at, region = :region, last_seen = :now,"
             " missed_runs = 0, removed_at = NULL WHERE id = :id",
             {
                 "detail_fetched_at": None,
                 "region": "palanga",
                 **values,
+                "was_manual": int(was_manual),
                 "now": now,
                 "id": listing_id,
             },
@@ -501,7 +517,8 @@ def _recompute_groups(conn: sqlite3.Connection, region: str | None = None) -> in
 
     rows = conn.execute(
         "SELECT id, source, type, price, area_m2, plot_ares, address, lat, lon, geo_precision,"
-        " group_id, region FROM listings WHERE removed_at IS NULL AND (? IS NULL OR region = ?)",
+        " group_id, region, scraped_lat, scraped_lon, scraped_geo_precision FROM listings"
+        " WHERE removed_at IS NULL AND (? IS NULL OR region = ?)",
         (region, region),
     ).fetchall()
     overrides = conn.execute("SELECT low_id, high_id, verdict FROM dedupe_overrides").fetchall()
@@ -590,6 +607,7 @@ def mark_duplicates(conn: sqlite3.Connection, ids: list[int]) -> dict[str, Any]:
                 (members[0], other, _now()),
             )
         _recompute_groups(conn, region)
+        _spread_manual_locations(conn, region)  # a hand-placed member moves the new ones too
         group_id = conn.execute(
             "SELECT group_id FROM listings WHERE id = ?", (members[0],)
         ).fetchone()["group_id"]
@@ -654,13 +672,218 @@ def split_listing(conn: sqlite3.Connection, listing_id: int) -> None:
                 " VALUES (?, ?, 'same', ?)",
                 (kept[0], other, _now()),
             )
+        # The split-out listing is a property of its own now: it goes back to the position the
+        # scraper found (the others keep the manual one).
+        _restore_scraped_locations(conn, [listing_id])
         _recompute_groups(conn, row["region"])
+
+
+# ---- manual location ---------------------------------------------------------------------
+# A hand-placed position (typed address or dragged pin) lives in lat/lon like any other, flagged
+# by location_manual_at; scraped_* keep the scraper's own answer for "Reset to scraped". It always
+# applies to a whole duplicate group: dedupe vetoes trusted positions > 500 m apart, so moving one
+# member alone would split the group and leave two pins for one property.
+
+
+class ManualLocationError(Exception):
+    """A manual location change that cannot be done. `kind` tells the API which status to
+    answer: unknown (404), no_region / removed / not_manual (409)."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _region_ring(conn: sqlite3.Connection, region: str) -> list[tuple[float, float]]:
+    """The region's current search polygon. Never writes: a region without a saved area is
+    judged against the seed it would be created from."""
+    from app.core.geo import validate_polygon
+    from app.core.regions import default_polygon
+
+    area = get_default_area(conn, region)
+    return validate_polygon(json.loads(area["geojson"]) if area else default_polygon(region))
+
+
+def _in_polygon(
+    conn: sqlite3.Connection,
+    rings: dict[str, list[tuple[float, float]]],
+    region: str | None,
+    lat: float | None,
+    lon: float | None,
+) -> int | None:
+    """1/0 for inside/outside the region's area, None when unknown. `rings` caches per call."""
+    from app.core.geo import point_in_polygon
+
+    if region is None or lat is None or lon is None:
+        return None
+    if region not in rings:
+        rings[region] = _region_ring(conn, region)
+    return int(point_in_polygon(lon, lat, rings[region]))
+
+
+def _active_group_ids(conn: sqlite3.Connection, listing_id: int, group_id: int | None) -> list[int]:
+    """The listing plus every active member of its group, smallest id first."""
+    ids = {listing_id}
+    if group_id is not None:
+        ids |= {
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM listings WHERE group_id = ? AND removed_at IS NULL", (group_id,)
+            )
+        }
+    return sorted(ids)
+
+
+def _move_to_manual(
+    conn: sqlite3.Connection,
+    ids: list[int],
+    lat: float,
+    lon: float,
+    address: str | None,
+    inside: int | None,
+    stamp: str,
+) -> None:
+    """Put the listings at a hand-placed position. The scraper's own position is saved once:
+    only rows that are not manual yet snapshot it (a second correction keeps the first)."""
+    marks = ",".join("?" * len(ids))
+    conn.execute(
+        "UPDATE listings SET"  # noqa: S608 - only placeholders are formatted in
+        " scraped_lat = CASE WHEN location_manual_at IS NULL THEN lat ELSE scraped_lat END,"
+        " scraped_lon = CASE WHEN location_manual_at IS NULL THEN lon ELSE scraped_lon END,"
+        " scraped_geo_precision = CASE WHEN location_manual_at IS NULL THEN geo_precision"
+        " ELSE scraped_geo_precision END,"
+        " lat = ?, lon = ?, geo_precision = 'exact', in_polygon = ?,"
+        " location_manual_at = ?, manual_address = ?"
+        f" WHERE id IN ({marks})",
+        [lat, lon, inside, stamp, address, *ids],
+    )
+
+
+def _restore_scraped_locations(conn: sqlite3.Connection, ids: list[int]) -> list[int]:
+    """Give every manual listing among `ids` its scraped position back. detail_fetched_at is
+    cleared so the next run may fetch the detail page again (it was skipped while manual).
+    Returns the ids that were restored."""
+    marks = ",".join("?" * len(ids))
+    rows = conn.execute(
+        "SELECT id, region, scraped_lat, scraped_lon, scraped_geo_precision FROM listings"  # noqa: S608
+        f" WHERE location_manual_at IS NOT NULL AND id IN ({marks})",
+        ids,
+    ).fetchall()
+    rings: dict[str, list[tuple[float, float]]] = {}
+    for r in rows:
+        inside = _in_polygon(conn, rings, r["region"], r["scraped_lat"], r["scraped_lon"])
+        conn.execute(
+            "UPDATE listings SET lat = ?, lon = ?, geo_precision = ?, in_polygon = ?,"
+            " location_manual_at = NULL, manual_address = NULL, scraped_lat = NULL,"
+            " scraped_lon = NULL, scraped_geo_precision = NULL, detail_fetched_at = NULL"
+            " WHERE id = ?",
+            (r["scraped_lat"], r["scraped_lon"], r["scraped_geo_precision"], inside, r["id"]),
+        )
+    return [r["id"] for r in rows]
+
+
+def set_manual_location(
+    conn: sqlite3.Connection, listing_id: int, lat: float, lon: float, address: str | None
+) -> dict[str, Any]:
+    """Place the listing, and every active member of its group, at (lat, lon). Returns
+    {"ids", "in_area"}. Raises ManualLocationError: unknown, no_region (the position could not be
+    judged against any area), removed."""
+    with _area_write_lock, conn:
+        row = conn.execute(
+            "SELECT region, group_id, removed_at FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if row is None:
+            raise ManualLocationError("unknown", "Unknown listing")
+        if row["region"] is None:
+            raise ManualLocationError("no_region", "Listing has no region")
+        if row["removed_at"] is not None:
+            raise ManualLocationError("removed", "Removed listings cannot be moved")
+        ids = _active_group_ids(conn, listing_id, row["group_id"])
+        inside = _in_polygon(conn, {}, row["region"], lat, lon)
+        _move_to_manual(conn, ids, lat, lon, address, inside, _now())
+        _recompute_groups(conn, row["region"])
+        # The new point may bring listings within reach (same property on another site): they
+        # join now and take the position over.
+        _spread_manual_locations(conn, row["region"])
+    return {"ids": ids, "in_area": bool(inside)}
+
+
+def clear_manual_location(conn: sqlite3.Connection, listing_id: int) -> dict[str, Any]:
+    """Undo manual placement for the listing's group: every member goes back to its own scraped
+    position. Returns {"ids"} of the restored listings. Raises ManualLocationError: unknown,
+    not_manual (nothing to reset)."""
+    with _area_write_lock, conn:
+        row = conn.execute(
+            "SELECT region, group_id FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if row is None:
+            raise ManualLocationError("unknown", "Unknown listing")
+        restored = _restore_scraped_locations(
+            conn, _active_group_ids(conn, listing_id, row["group_id"])
+        )
+        if not restored:
+            raise ManualLocationError("not_manual", "Location was not set by hand")
+        if row["region"] is not None:  # members may now be far apart again: regroup
+            _recompute_groups(conn, row["region"])
+            _spread_manual_locations(conn, row["region"])
+    return {"ids": restored}
+
+
+def spread_manual_locations(conn: sqlite3.Connection, region: str | None = None) -> int:
+    """After a regroup: every member of a group with a hand-placed member takes over its position
+    (the newest decision when there are several). Returns how many listings moved. Meant for the
+    runner's own connection."""
+    with _area_write_lock, conn:
+        return _spread_manual_locations(conn, region)
+
+
+def _spread_manual_locations(conn: sqlite3.Connection, region: str | None = None) -> int:
+    """spread_manual_locations without opening a transaction (the caller has one)."""
+    rows = conn.execute(
+        "SELECT id, group_id, region, lat, lon, manual_address, location_manual_at FROM listings"
+        " WHERE removed_at IS NULL AND group_id IS NOT NULL AND (? IS NULL OR region = ?)"
+        " ORDER BY id",
+        (region, region),
+    ).fetchall()
+    groups: dict[int, list[sqlite3.Row]] = {}
+    for r in rows:
+        groups.setdefault(r["group_id"], []).append(r)
+    rings: dict[str, list[tuple[float, float]]] = {}
+    moved = 0
+    for members in groups.values():
+        manual = [m for m in members if m["location_manual_at"] is not None]
+        if not manual:
+            continue
+        # Several hand-placed members (two groups merged): the most recent decision wins for
+        # everyone. Members already on that point are left alone.
+        source = max(manual, key=lambda m: (m["location_manual_at"], m["id"]))
+        behind = [
+            m
+            for m in members
+            if m["location_manual_at"] is None
+            or (m["lat"], m["lon"]) != (source["lat"], source["lon"])
+        ]
+        if not behind:
+            continue
+        inside = _in_polygon(conn, rings, source["region"], source["lat"], source["lon"])
+        _move_to_manual(
+            conn,
+            [m["id"] for m in behind],
+            source["lat"],
+            source["lon"],
+            source["manual_address"],
+            inside,
+            source["location_manual_at"],
+        )
+        moved += len(behind)
+    return moved
 
 
 def group_members(conn: sqlite3.Connection, group_id: int) -> list[sqlite3.Row]:
     """The active members of one group, oldest first, with the columns link_strength reads."""
     return conn.execute(
-        "SELECT id, source, type, price, area_m2, plot_ares, address, lat, lon, geo_precision"
+        "SELECT id, source, type, price, area_m2, plot_ares, address, lat, lon, geo_precision,"
+        " scraped_lat, scraped_lon, scraped_geo_precision"
         " FROM listings WHERE group_id = ? AND removed_at IS NULL ORDER BY id",
         (group_id,),
     ).fetchall()
@@ -701,7 +924,7 @@ _IGNORED_SQL = (
 _UI_COLUMNS = (
     "l.id, l.source, l.url, l.title, l.type, l.price, l.area_m2, l.plot_ares, l.rooms,"  # noqa: S608 - constant fragments only
     " l.address, l.lat, l.lon, l.geo_precision, l.thumbnail_path, l.first_seen, l.last_seen,"
-    " l.removed_at, l.group_id, l.region,"
+    " l.removed_at, l.group_id, l.region, l.location_manual_at, l.manual_address,"
     " " + _IGNORED_SQL + " AS price_alerts_ignored,"
     " (SELECT ph.price FROM price_history ph WHERE ph.listing_id = l.id AND ph.price != l.price"
     "  ORDER BY ph.id DESC LIMIT 1) AS previous_price"

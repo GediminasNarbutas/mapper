@@ -31,10 +31,11 @@ def test_migrations_are_idempotent(tmp_path: Path) -> None:
         "005_regions.sql",
         "006_area_default_unique.sql",
         "007_dedupe_overrides.sql",
+        "008_manual_location.sql",
     ]
     assert migrate(conn) == []  # second run applies nothing
     assert TABLES <= table_names(conn)
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 7
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
 
 
 def test_connection_pragmas(tmp_path: Path) -> None:
@@ -90,6 +91,7 @@ def test_005_backfills_existing_rows_to_palanga(tmp_path: Path) -> None:
         "005_regions.sql",
         "006_area_default_unique.sql",
         "007_dedupe_overrides.sql",
+        "008_manual_location.sql",
     ]
 
     assert conn.execute("SELECT region FROM listings").fetchone()[0] == "palanga"
@@ -124,7 +126,11 @@ def test_006_repairs_duplicate_defaults_keeping_the_newest_then_enforces_uniquen
             (default, region),
         )
     conn.commit()
-    assert migrate(conn) == ["006_area_default_unique.sql", "007_dedupe_overrides.sql"]
+    assert migrate(conn) == [
+        "006_area_default_unique.sql",
+        "007_dedupe_overrides.sql",
+        "008_manual_location.sql",
+    ]
     rows = conn.execute("SELECT id, region, is_default FROM areas ORDER BY id").fetchall()
     assert [(r[1], r[2]) for r in rows] == [
         ("kaunas", 0), ("kaunas", 1), ("kaunas", 0), ("vilnius", 1),
@@ -157,3 +163,24 @@ def test_failed_migration_rolls_back_and_is_not_recorded(tmp_path: Path) -> None
     assert {r[0] for r in conn.execute("SELECT name FROM schema_migrations")} == {"001_a.sql"}
     (d / "002_b.sql").write_text("CREATE TABLE b (x);", encoding="utf-8")
     assert migrate(conn, d) == ["002_b.sql"]  # a fixed file applies on the next start
+
+
+def test_008_adds_manual_location_columns_empty_for_existing_rows(tmp_path: Path) -> None:
+    old_dir = tmp_path / "v7"
+    old_dir.mkdir()
+    for path in sorted(MIGRATIONS_DIR.glob("00[1-7]_*.sql")):
+        (old_dir / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    conn = connect(tmp_path / "t.db")
+    migrate(conn, old_dir)
+    conn.execute(
+        "INSERT INTO listings (source, source_id, url, title, type, first_seen, last_seen)"
+        " VALUES ('s', '1', 'u', 't', 'apartment', 'x', 'x')"
+    )
+    conn.commit()
+    migrate(conn)
+    row = conn.execute("SELECT * FROM listings").fetchone()
+    for column in (
+        "location_manual_at", "manual_address", "scraped_lat", "scraped_lon",
+        "scraped_geo_precision",
+    ):  # fmt: skip
+        assert row[column] is None

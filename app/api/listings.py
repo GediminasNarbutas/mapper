@@ -69,7 +69,10 @@ def _public(row: dict[str, Any]) -> dict[str, Any]:
         "address": row["address"],
         "lat": row["lat"],
         "lon": row["lon"],
-        "geo_precision": row["geo_precision"],
+        # Hand-placed positions are stored as 'exact'; the UI is told they are manual.
+        "geo_precision": "manual" if row["location_manual_at"] else row["geo_precision"],
+        "location_manual": row["location_manual_at"] is not None,
+        "manual_address": row["manual_address"],
         "thumbnail_url": thumbnail_url(row["thumbnail_path"]),
         "url": safe_url(row["source"], row["url"]),
         "first_seen": row["first_seen"],

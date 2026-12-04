@@ -47,6 +47,18 @@
     <button id="region-hint-close" type="button" aria-label="Dismiss">Dismiss</button>
   </div>
   <div id="captcha-banner" role="alert" hidden></div>
+  <div id="locate-bar" role="group" aria-label="Fix location" hidden>
+    <strong>Fix location</strong>
+    <input id="locate-address" type="text" maxlength="200" autocomplete="off"
+           placeholder="Street and number (town optional)" aria-label="Address to find">
+    <button id="locate-find" type="button">Find</button>
+    <button id="locate-save" type="button">Save</button>
+    <button id="locate-reset" type="button" hidden
+            title="Put this property back where the scraper found it">Reset to scraped</button>
+    <button id="locate-undo" type="button" hidden>Undo</button>
+    <button id="locate-cancel" type="button">Cancel</button>
+    <span id="locate-message" role="status"></span>
+  </div>
   <div id="main">
     <div id="map"></div>
     <div id="side-resizer" role="separator" aria-orientation="vertical" aria-label="Resize side panel"
@@ -118,6 +130,7 @@
           Hollow dashed pin = approximate location. Red arrow = price dropped.
           Yellow ring = new since last visit. Faded pin/row with a muted bell = price alerts
           ignored (toggle in the popup or the bell button in the list).
+          Blue rim = location corrected by hand ("Fix location" in the popup).
         </p>
       </details>
 
@@ -159,6 +172,7 @@
   <script src="/static/js/region.js"></script>
   <script src="/static/js/map.js"></script>
   <script src="/static/js/area.js"></script>
+  <script src="/static/js/locate.js"></script>
   <script src="/static/js/list.js"></script>
   <script src="/static/js/status.js"></script>
   <script src="/static/js/scrape-menu.js"></script>

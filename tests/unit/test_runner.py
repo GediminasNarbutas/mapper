@@ -906,3 +906,86 @@ def test_site_blocked_from_parse_list_stays_blocked(settings, conn) -> None:
     res = go(settings, [Blocking("fake")], fetcher=fetcher).sources[0]
     assert res.status == "blocked" and "challenge page" in res.error
     assert fetcher.saved == []
+
+
+# ---- manual location (a position the owner placed by hand) -----------------------------------
+
+MOVED = (55.93, 21.07)  # inside the seed area, ~2 km from INSIDE
+
+
+class ExplodingGeocoder:
+    def resolve(self, listing: RawListing):
+        raise AssertionError("a hand-placed listing must not be geocoded")
+
+    def close(self) -> None:
+        pass
+
+
+def fix_location(conn, source_id: str, source: str = "fake") -> None:
+    repo.set_manual_location(
+        conn, row(conn, source_id, source)["id"], *MOVED, "Vytauto g. 5, Palanga"
+    )
+
+
+def test_rescrape_never_overwrites_a_manual_position(settings, conn) -> None:
+    src = FakeSource(pages={"https://fake.lt/search": ([raw("1")], None)})
+    go(settings, [src])
+    fix_location(conn, "1")
+
+    src.pages["https://fake.lt/search"] = ([raw("1", coords=(55.99, 21.01))], None)
+    result = go(settings, [src])
+
+    listing = row(conn, "1")
+    assert (listing["lat"], listing["lon"], listing["geo_precision"]) == (*MOVED, "exact")
+    assert listing["in_polygon"] == 1 and listing["location_manual_at"] is not None
+    assert result.sources[0].updated == 0  # the scraper's coordinates are not a change
+
+
+def test_manual_listing_skips_geocoding_and_the_detail_page(settings, conn) -> None:
+    src = DetailSource(pages={"https://fake.lt/search": ([raw("1", coords=None)], None)})
+    go(settings, [src])
+    fix_location(conn, "1")
+    conn.execute("UPDATE listings SET detail_fetched_at = NULL")  # a detail fetch would be due
+    conn.commit()
+
+    fetcher = FakeFetcher()
+    result = go(settings, [src], fetcher=fetcher, geocoder=ExplodingGeocoder())
+    assert result.sources[0].status == "ok"
+    assert ("fake", "https://fake.lt/1") not in fetcher.calls
+    assert (row(conn, "1")["lat"], row(conn, "1")["lon"]) == MOVED
+
+
+def test_listing_joining_a_manually_placed_group_inherits_its_position(settings, conn) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
+    go(settings, [a])
+    fix_location(conn, "1", "site_a")
+
+    # ~40 m from the corrected spot: the rules link it (same flat), the run moves it onto the spot.
+    b = FakeSource(
+        "site_b",
+        {"https://fake.lt/search": ([raw("9", coords=(MOVED[0] + 0.0003, MOVED[1]))], None)},
+    )
+    go(settings, [b])
+
+    first, second = row(conn, "1", "site_a"), row(conn, "9", "site_b")
+    assert group_of(conn, second["id"]) == first["id"]
+    assert (second["lat"], second["lon"]) == MOVED
+    assert second["location_manual_at"] is not None
+    assert second["manual_address"] == "Vytauto g. 5, Palanga"
+    assert second["scraped_lat"] == pytest.approx(MOVED[0] + 0.0003)
+
+
+def test_ad_at_the_wrong_scraped_spot_joins_the_moved_group_and_inherits_the_fix(
+    settings, conn
+) -> None:
+    a = FakeSource("site_a", {"https://fake.lt/search": ([raw("1")], None)})
+    go(settings, [a])
+    fix_location(conn, "1", "site_a")  # ~2 km from where site_a (and site_b) place the ad
+
+    b = FakeSource("site_b", {"https://fake.lt/search": ([raw("9")], None)})  # same wrong spot
+    result = go(settings, [b])
+
+    first, second = row(conn, "1", "site_a"), row(conn, "9", "site_b")
+    assert group_of(conn, second["id"]) == first["id"]
+    assert (second["lat"], second["lon"]) == MOVED
+    assert result.new_in_polygon == []  # same property as site_a's: not announced as new

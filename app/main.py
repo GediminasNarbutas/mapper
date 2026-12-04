@@ -8,11 +8,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import area, captcha, health, listings, regions, runs
+from app.api import area, captcha, health, listings, location, regions, runs
 from app.core.geo import ring_to_geojson, validate_polygon
 from app.core.regions import validate_seeds
 from app.db import repo
@@ -96,12 +97,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Mapper", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     app.state.settings = settings
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # FastAPI's default answer echoes the rejected input, and JSON cannot carry NaN or
+        # Infinity: a body like {"lat": NaN} turned the 422 into a 500. Keep only where and why.
+        detail = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": detail})
+
     install_security(app, settings)
     app.include_router(health.router)
     app.include_router(area.router)
     app.include_router(regions.router)
     app.include_router(runs.router)
     app.include_router(listings.router)
+    app.include_router(location.router)
     app.include_router(captcha.router)
     app.state.captcha_tokens = captcha.TokenStore()
     # Thumbnails live on disk (not in the image). StaticFiles refuses paths that escape the
