@@ -411,3 +411,60 @@ def test_removed_listings_are_excluded_and_leave_their_group(conn) -> None:
     repo.recompute_groups(conn)
     # The oldest member is gone: the group id moves to the next oldest, a is ungrouped.
     assert group_ids(conn) == {a: None, b: b, c: b}
+
+
+# ---- manual overrides ---------------------------------------------------------------------
+
+
+def test_manual_same_forces_merge_despite_vetoes() -> None:
+    # Different type, far prices, same source: no automatic rule would link these.
+    rows = [
+        listing(1, "a"),
+        listing(2, "a", type="house", price=900_000, address="Kitur g. 1, Kaunas"),
+    ]
+    assert group_listings(rows) == {}
+    assert group_listings(rows, same=[(1, 2)]) == {1: 1, 2: 1}
+
+
+def test_manual_same_works_for_listings_without_price_or_type() -> None:
+    rows = [listing(1, "a"), listing(2, "b", price=None, type=None)]
+    assert group_listings(rows, same=[(1, 2)]) == {1: 1, 2: 1}
+
+
+def test_manual_pairs_with_unknown_ids_are_ignored() -> None:
+    rows = [listing(1, "a"), listing(2, "b", price=900_000)]
+    assert group_listings(rows, same=[(1, 99)], different=[(2, 77)]) == {}
+
+
+def test_manual_group_absorbs_automatic_matches() -> None:
+    # 3 matches 1 automatically; 2 is linked by hand to 1: all three end up together.
+    rows = [listing(1, "a"), listing(2, "a", price=900_000), listing(3, "b")]
+    assert group_listings(rows, same=[(1, 2)]) == {1: 1, 2: 1, 3: 1}
+
+
+def test_different_blocks_automatic_merge() -> None:
+    rows = [listing(1, "a"), listing(2, "b")]
+    assert group_listings(rows) == {1: 1, 2: 1}
+    assert group_listings(rows, different=[(1, 2)]) == {}
+
+
+def test_different_blocks_transitive_rejoin() -> None:
+    # 1~2 and 2~3 automatically; 1 and 3 are declared different, so 3 cannot join 1's group.
+    rows = [listing(1, "a"), listing(2, "b"), listing(3, "c")]
+    assert group_listings(rows) == {1: 1, 2: 1, 3: 1}
+    assert group_listings(rows, different=[(1, 3)]) == {1: 1, 2: 1}  # 1~2 first; 3 stays out
+
+
+def test_manual_same_wins_over_different() -> None:
+    rows = [listing(1, "a"), listing(2, "b")]
+    assert group_listings(rows, same=[(1, 2)], different=[(1, 2)]) == {1: 1, 2: 1}
+
+
+def test_manual_overrides_are_deterministic() -> None:
+    rows = [listing(i, s) for i, s in [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")]]
+    same, different = [(1, 5)], [(2, 4)]
+    expected = group_listings(rows, same=same, different=different)
+    for seed in range(5):
+        shuffled = rows[:]
+        random.Random(seed).shuffle(shuffled)  # noqa: S311
+        assert group_listings(shuffled, same=same[::-1], different=different) == expected

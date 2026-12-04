@@ -150,6 +150,28 @@ window.mapperMarkers = (function () {
     return wrap;
   }
 
+  // One line per ad of the property: its link plus "Not the same property", which splits that
+  // ad out of the group for good (the server remembers it across scrape runs).
+  function groupLine(sibling, error) {
+    const row = el("div", "card-link-row");
+    row.appendChild(siblingLink(sibling));
+    const button = el("button", "split-btn", "Not the same property");
+    button.type = "button";
+    button.title = "Take this ad out of the group; automatic matching will not put it back.";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      error.textContent = "";
+      try {
+        await window.mapperGroups.split(sibling.id);
+      } catch (e) {
+        error.textContent = "Could not split: " + e.message;
+        button.disabled = false;
+      }
+    });
+    row.appendChild(button);
+    return row;
+  }
+
   function buildPopup(listing) {
     const card = buildCard(listing);
     const body = card.querySelector(".card-body");
@@ -157,6 +179,9 @@ window.mapperMarkers = (function () {
     const own = link(listing);
     if (own) links.appendChild(own);
     body.appendChild(links);
+    const splitError = el("div", "error split-error");
+    splitError.setAttribute("role", "alert");
+    body.appendChild(splitError);
     body.appendChild(buildAlertToggle(listing));
     const history = el("div", "card-history");
     body.appendChild(history);
@@ -169,7 +194,7 @@ window.mapperMarkers = (function () {
         if (!detail) return;
         if (detail.group.length > 1) {
           links.replaceChildren();
-          for (const sibling of detail.group) links.appendChild(siblingLink(sibling));
+          for (const sibling of detail.group) links.appendChild(groupLine(sibling, splitError));
         }
         if (detail.price_history.length > 0) {
           history.appendChild(el("div", "card-history-title", "Price history"));

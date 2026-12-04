@@ -21,6 +21,11 @@
   let sortKey = "first_seen";
   let sortDir = -1; // -1 = descending: newest first
   let selectedId = null;
+  // Rows ticked for "Mark as duplicates". Kept across re-renders (sorting); ids that are no
+  // longer listed (filtered out) are dropped when the listings change.
+  const picked = new Set();
+  const dupButton = document.getElementById("btn-duplicates");
+  const dupMessage = document.getElementById("dup-message");
 
   function sorted() {
     const value = SORT_VALUE[sortKey];
@@ -60,6 +65,30 @@
     return td;
   }
 
+  function pickCell(listing) {
+    const td = cell("", "col-pick");
+    const box = fmt.el("input", "pick-box");
+    box.type = "checkbox";
+    box.checked = picked.has(listing.id);
+    box.dataset.pickId = String(listing.id);
+    box.setAttribute("aria-label", "Select as the same property");
+    td.appendChild(box);
+    return td;
+  }
+
+  function paintDupButton() {
+    dupButton.textContent = "Mark as duplicates (" + picked.size + ")";
+    dupButton.disabled = picked.size < 2;
+  }
+
+  // "2 sites" for ads on different sites; "2 ads" when sites repeat (a manual same-site merge).
+  function groupLabel(listing) {
+    const distinct = new Set(listing.group_sources).size;
+    return distinct === listing.group_size
+      ? listing.group_size + " sites"
+      : listing.group_size + " ads";
+  }
+
   function render() {
     body.replaceChildren();
     for (const listing of sorted()) {
@@ -82,12 +111,14 @@
         cell(fmt.size(listing), "num"),
         cell(fmt.date(listing.first_seen)),
         cell(listing.type || ""),
-        cell(sites ? listing.group_size + " sites" : listing.source),
-        alertCell(listing)
+        cell(sites ? groupLabel(listing) : listing.source),
+        alertCell(listing),
+        pickCell(listing)
       );
       body.appendChild(row);
     }
     count.textContent = "(" + listings.length + ")";
+    paintDupButton();
     for (const th of headers) {
       th.setAttribute(
         "aria-sort",
@@ -130,6 +161,16 @@
     return row ? Number(row.dataset.id) : null;
   }
   body.addEventListener("click", async (event) => {
+    const box = event.target.closest("input.pick-box");
+    if (box) {
+      event.stopPropagation(); // ticking must not open the popup
+      const id = Number(box.dataset.pickId);
+      if (box.checked) picked.add(id);
+      else picked.delete(id);
+      dupMessage.textContent = "";
+      paintDupButton();
+      return;
+    }
     const toggle = event.target.closest("button.mute-btn");
     if (toggle) {
       event.stopPropagation(); // the row's own click (open popup) is not wanted here
@@ -167,8 +208,23 @@
     hovered = null;
   });
 
+  dupButton.addEventListener("click", async () => {
+    dupButton.disabled = true;
+    dupMessage.textContent = "";
+    try {
+      await window.mapperGroups.merge([...picked]);
+      picked.clear(); // merged: the refresh that follows shows the new group
+    } catch (e) {
+      dupMessage.textContent = "Could not mark as duplicates: " + e.message;
+    } finally {
+      paintDupButton();
+    }
+  });
+
   document.addEventListener("mapper:listings", (event) => {
     listings = event.detail.listings;
+    const visible = new Set(listings.map((l) => l.id));
+    for (const id of [...picked]) if (!visible.has(id)) picked.delete(id);
     if (selectedId !== null && !listings.some((l) => l.id === selectedId)) selectedId = null;
     render();
   });

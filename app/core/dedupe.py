@@ -251,29 +251,41 @@ def is_duplicate(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
 # ---- grouping ----------------------------------------------------------------------------
 
 
-def group_listings(listings: Iterable[Mapping[str, Any]]) -> dict[int, int]:
+def group_listings(
+    listings: Iterable[Mapping[str, Any]],
+    same: Iterable[tuple[int, int]] = (),
+    different: Iterable[tuple[int, int]] = (),
+) -> dict[int, int]:
     """{listing id: group id} for every listing that has at least one duplicate; listings
     without one are absent. group id = the smallest member id, so it stays the same while the
     oldest member lives and a newcomer joins.
 
+    Manual decisions (pairs of listing ids, order inside a pair does not matter):
+    - `same` pairs are merged FIRST, with no type / price / same-site check: the owner knows
+      better. They win over `different` and over the one-listing-per-site rule.
+    - `different` pairs block an automatic merge of any two groups when one member of each is
+      declared different, so a split listing cannot come back through a third listing.
+    Pairs naming a listing that is not in `listings` (removed, other region) are ignored.
+
     Per type, listings are sorted by price and each one is only compared with those up to 10 %
     dearer (nobody further can match), so thousands of listings stay fast instead of comparing
     every pair."""
+    rows = list(listings)
     # (row, source, price, size): numbers pulled out once so the hot loop below can reject
     # most pairs with plain arithmetic before calling is_duplicate.
     by_type: dict[str, list[tuple[Mapping[str, Any], str, float, float | None]]] = {}
-    for row in listings:
+    sources: dict[int, str] = {}
+    for row in rows:
+        sources[row["id"]] = row["source"]
         if row["type"] and row["price"]:
             by_type.setdefault(row["type"], []).append(
                 (row, row["source"], row["price"], _size(row))
             )
 
     pairs: list[tuple[int, int]] = []
-    sources: dict[int, str] = {}
     for entries in by_type.values():
         entries.sort(key=lambda e: e[2])
         for i, (a, source_a, price_a, size_a) in enumerate(entries):
-            sources[a["id"]] = source_a
             limit = price_a * (1 + PRICE_TOLERANCE)
             for j in range(i + 1, len(entries)):
                 b, source_b, price_b, size_b = entries[j]
@@ -301,18 +313,45 @@ def group_listings(listings: Iterable[Mapping[str, Any]]) -> dict[int, int]:
             x = parent[x]
         return x
 
+    def add(x: int) -> None:
+        if x not in parent:
+            parent[x] = x
+            members[x] = {x}
+            member_sources[x] = {sources[x]}
+
+    def union(root_a: int, root_b: int) -> None:
+        parent[root_b] = root_a
+        members[root_a] |= members.pop(root_b)
+        member_sources[root_a] |= member_sources.pop(root_b)
+
+    # Manual merges first: they are facts the automatic rules must build on, not compete with.
+    for first, second in sorted((min(p), max(p)) for p in same):
+        if first in sources and second in sources:
+            add(first)
+            add(second)
+            root_a, root_b = find(first), find(second)
+            if root_a != root_b:
+                union(root_a, root_b)
+
+    vetoed: dict[int, set[int]] = {}
+    for first, second in different:
+        vetoed.setdefault(first, set()).add(second)
+        vetoed.setdefault(second, set()).add(first)
+
+    def blocked(root_a: int, root_b: int) -> bool:
+        """True when a member of one group is declared different from a member of the other."""
+        small, large = sorted((members[root_a], members[root_b]), key=len)
+        return any(other in large for x in small for other in vetoed.get(x, ()))
+
     for first, second in pairs:
-        for x in (first, second):
-            if x not in parent:
-                parent[x] = x
-                members[x] = {x}
-                member_sources[x] = {sources[x]}
+        add(first)
+        add(second)
         root_a, root_b = find(first), find(second)
         # Never let a chain A~B~C put two listings of one site in a group.
         if root_a == root_b or member_sources[root_a] & member_sources[root_b]:
             continue
-        parent[root_b] = root_a
-        members[root_a] |= members.pop(root_b)
-        member_sources[root_a] |= member_sources.pop(root_b)
+        if blocked(root_a, root_b):
+            continue
+        union(root_a, root_b)
 
     return {x: min(members[find(x)]) for x in parent if len(members[find(x)]) > 1}

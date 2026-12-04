@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from app.api.regions import check_region
 from app.core.urls import is_https_on_domain
@@ -191,6 +191,45 @@ def set_price_alerts(
     if not repo.set_price_alerts_ignored(_db(request), listing_id, body.ignored):
         raise HTTPException(status_code=404, detail="Unknown listing")
     return {"id": listing_id, "price_alerts_ignored": body.ignored}
+
+
+class DuplicatesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: Annotated[
+        list[Annotated[StrictInt, Field(ge=1, le=MAX_DB_ID)]], Field(min_length=2, max_length=50)
+    ]
+
+    @field_validator("ids")
+    @classmethod
+    def _unique(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("ids must be unique")
+        return ids
+
+
+_MANUAL_ERROR_STATUS = {"unknown": 404, "invalid": 422, "not_grouped": 409}
+
+
+@router.post("/listings/duplicates")
+def mark_duplicates(request: Request, body: DuplicatesBody) -> dict[str, Any]:
+    """Merge listings (and their current groups) into one group by hand. Same region only; two
+    ads of the same site may be merged. The decision survives later scrape runs."""
+    try:
+        return repo.mark_duplicates(_db(request), body.ids)
+    except repo.ManualDedupeError as exc:
+        raise HTTPException(status_code=_MANUAL_ERROR_STATUS[exc.kind], detail=str(exc)) from exc
+
+
+@router.post("/listings/{listing_id}/split")
+def split_listing(
+    request: Request, listing_id: Annotated[int, PathParam(ge=1, le=MAX_DB_ID)]
+) -> dict[str, Any]:
+    """ "Not the same property": take the listing out of its group for good."""
+    try:
+        repo.split_listing(_db(request), listing_id)
+    except repo.ManualDedupeError as exc:
+        raise HTTPException(status_code=_MANUAL_ERROR_STATUS[exc.kind], detail=str(exc)) from exc
+    return {"id": listing_id, "group_id": None}
 
 
 @router.get("/sources")

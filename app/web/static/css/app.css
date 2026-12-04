@@ -850,6 +850,35 @@ body.resizing {
   background: var(--fill);
 }
 
+#list-table .col-pick {
+  text-align: center;
+  cursor: default;
+}
+
+#dup-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+}
+
+#dup-bar button {
+  font-size: 13px;
+  padding: 4px 10px;
+}
+
+.card-link-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.split-btn {
+  font-size: 12px;
+  padding: 1px 6px;
+}
+
 #list-table .col-alerts {
   text-align: center;
   cursor: default;

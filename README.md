@@ -32,6 +32,10 @@ bar, the listing table and the scrape status panel (listing data from a test scr
 - **Ignore price alerts**: mute price-drop alerts for a whole property (all its sites, also sites
   that join later) from the popup or the bell in the list; `PUT /api/listings/{id}/price-alerts`
   with `{"ignored": true|false}`. The map/list "Show" filter has "Ignored" / "Not ignored".
+- **Manual duplicates**: tick listings in the list and press "Mark as duplicates (N)" (even two ads
+  of one site), or use "Not the same property" in a group popup; both are remembered across scrape
+  runs. `POST /api/listings/duplicates` with `{"ids": [..2-50..]}` (same region),
+  `POST /api/listings/{id}/split`.
 - **Manual CAPTCHA solving**: when a site challenges the scraper, you get a Discord link, solve it
   in your browser through an embedded noVNC view, click Done, and the run continues.
 - **Hardened and private**: HTTP Basic auth on everything but `/health`, LAN-address and Host-header

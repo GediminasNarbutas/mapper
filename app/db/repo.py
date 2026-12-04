@@ -485,39 +485,176 @@ def _recompute_in_polygon(
     return changed
 
 
-def recompute_groups(conn: sqlite3.Connection) -> int:
-    """Cross-site dedupe (app.core.dedupe) over all active listings; writes group_id.
-    Singletons and removed listings get NULL. One transaction, only changed rows are written.
-    Returns how many rows changed. Meant for the runner's own connection."""
+def recompute_groups(conn: sqlite3.Connection, region: str | None = None) -> int:
+    """Cross-site dedupe (app.core.dedupe) over all active listings (or one region's); writes
+    group_id. Manual decisions (dedupe_overrides) are applied. Singletons and removed listings
+    get NULL. One transaction, only changed rows are written. Returns how many rows changed.
+    Meant for the runner's own connection; the API uses _recompute_groups inside its own
+    locked transaction."""
+    with _area_write_lock, conn:  # so a manual merge/split cannot be overwritten meanwhile
+        return _recompute_groups(conn, region)
+
+
+def _recompute_groups(conn: sqlite3.Connection, region: str | None = None) -> int:
+    """recompute_groups without opening a transaction (the caller has one)."""
     from app.core.dedupe import group_listings
 
     rows = conn.execute(
         "SELECT id, source, type, price, area_m2, plot_ares, address, lat, lon, geo_precision,"
-        " group_id, region FROM listings WHERE removed_at IS NULL"
+        " group_id, region FROM listings WHERE removed_at IS NULL AND (? IS NULL OR region = ?)",
+        (region, region),
     ).fetchall()
+    overrides = conn.execute("SELECT low_id, high_id, verdict FROM dedupe_overrides").fetchall()
+    same = [(o["low_id"], o["high_id"]) for o in overrides if o["verdict"] == "same"]
+    different = [(o["low_id"], o["high_id"]) for o in overrides if o["verdict"] == "different"]
     # Duplicates are only looked for within one region: the same flat cannot be in two cities,
     # and the same street name in Kaunas and Vilnius must never merge.
     by_region: dict[str | None, list[sqlite3.Row]] = {}
     for row in rows:
         by_region.setdefault(row["region"], []).append(row)
     groups: dict[int, int] = {}
-    for region, members in by_region.items():
-        if region is not None:  # unplaced listings are never shown, so never grouped
-            groups.update(group_listings(members))
+    for key, members in by_region.items():
+        if key is not None:  # unplaced listings are never shown, so never grouped
+            groups.update(group_listings(members, same, different))
     changed = 0
-    with conn:
-        for row in rows:
-            wanted = groups.get(row["id"])
-            if wanted != row["group_id"]:
-                conn.execute("UPDATE listings SET group_id = ? WHERE id = ?", (wanted, row["id"]))
-                changed += 1
-        # Listings that went away since the last run leave their group too.
-        cur = conn.execute(
-            "UPDATE listings SET group_id = NULL"
-            " WHERE removed_at IS NOT NULL AND group_id IS NOT NULL"
+    for row in rows:
+        wanted = groups.get(row["id"])
+        if wanted != row["group_id"]:
+            conn.execute("UPDATE listings SET group_id = ? WHERE id = ?", (wanted, row["id"]))
+            changed += 1
+    # Listings that went away since the last run leave their group too.
+    cur = conn.execute(
+        "UPDATE listings SET group_id = NULL WHERE removed_at IS NOT NULL"
+        " AND group_id IS NOT NULL AND (? IS NULL OR region = ?)",
+        (region, region),
+    )
+    return changed + cur.rowcount
+
+
+class ManualDedupeError(Exception):
+    """A manual merge/split that cannot be done. `kind` tells the API which status to answer:
+    unknown (404), invalid (422), not_grouped (409)."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _pair(a: int, b: int) -> tuple[int, int]:
+    return (a, b) if a < b else (b, a)
+
+
+def mark_duplicates(conn: sqlite3.Connection, ids: list[int]) -> dict[str, Any]:
+    """Merge the listings `ids` (and everything already grouped with them) into one group, by
+    hand. Two ads of one site may be merged. Stores a star of 'same' rows from the smallest id
+    and removes 'different' rows inside the set, so an earlier split no longer vetoes it.
+    Returns {"group_id", "ids"}. Raises ManualDedupeError for unknown ids (unknown) and for
+    removed, unplaced or mixed-region listings (invalid)."""
+    with _area_write_lock, conn:
+        marks = ",".join("?" * len(ids))
+        rows = conn.execute(
+            f"SELECT id, region, removed_at, group_id FROM listings WHERE id IN ({marks})",  # noqa: S608
+            ids,
+        ).fetchall()
+        if len(rows) != len(set(ids)):
+            raise ManualDedupeError("unknown", "Unknown listing")
+        if any(r["removed_at"] is not None for r in rows):
+            raise ManualDedupeError("invalid", "Removed listings cannot be merged")
+        if any(r["region"] is None for r in rows):
+            raise ManualDedupeError("invalid", "Listings without a region cannot be merged")
+        if len({r["region"] for r in rows}) > 1:
+            raise ManualDedupeError("invalid", "Listings of different regions cannot be merged")
+        region = rows[0]["region"]
+        chosen = {r["id"] for r in rows}
+        group_ids = {r["group_id"] for r in rows if r["group_id"] is not None}
+        if group_ids:
+            marks = ",".join("?" * len(group_ids))
+            chosen |= {
+                r["id"]
+                for r in conn.execute(
+                    f"SELECT id FROM listings WHERE removed_at IS NULL AND group_id IN ({marks})",  # noqa: S608
+                    list(group_ids),
+                )
+            }
+        members = sorted(chosen)
+        marks = ",".join("?" * len(members))
+        conn.execute(
+            f"DELETE FROM dedupe_overrides WHERE verdict = 'different'"  # noqa: S608
+            f" AND low_id IN ({marks}) AND high_id IN ({marks})",
+            members + members,
         )
-        changed += cur.rowcount
-    return changed
+        for other in members[1:]:
+            conn.execute(
+                "INSERT OR REPLACE INTO dedupe_overrides (low_id, high_id, verdict, created_at)"
+                " VALUES (?, ?, 'same', ?)",
+                (members[0], other, _now()),
+            )
+        _recompute_groups(conn, region)
+        group_id = conn.execute(
+            "SELECT group_id FROM listings WHERE id = ?", (members[0],)
+        ).fetchone()["group_id"]
+        final = [
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM listings WHERE group_id = ? AND removed_at IS NULL ORDER BY id",
+                (group_id,),
+            )
+        ]
+    return {"group_id": group_id, "ids": final}
+
+
+def split_listing(conn: sqlite3.Connection, listing_id: int) -> None:
+    """Take a listing out of its group, for good: it is declared 'different' from every other
+    active member (so the automatic rules cannot bring it back, not even through a third
+    listing) and its manual 'same' links are dropped. Members that
+    were linked by hand only through it are linked to each other instead; automatic members
+    stay automatic. Raises ManualDedupeError: unknown (no such id), not_grouped (no group)."""
+    with _area_write_lock, conn:
+        row = conn.execute(
+            "SELECT region, group_id, removed_at FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if row is None:
+            raise ManualDedupeError("unknown", "Unknown listing")
+        if row["group_id"] is None or row["removed_at"] is not None:
+            raise ManualDedupeError("not_grouped", "Listing is not in a group")
+        others = [
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM listings WHERE group_id = ? AND removed_at IS NULL AND id != ?"
+                " ORDER BY id",
+                (row["group_id"], listing_id),
+            )
+        ]
+        # Only the manual 'same' links go; earlier 'different' vetoes of this listing stay.
+        partners = [
+            r["low_id"] if r["high_id"] == listing_id else r["high_id"]
+            for r in conn.execute(
+                "SELECT low_id, high_id FROM dedupe_overrides WHERE verdict = 'same'"
+                " AND (low_id = ? OR high_id = ?)",
+                (listing_id, listing_id),
+            )
+        ]
+        conn.execute(
+            "DELETE FROM dedupe_overrides WHERE verdict = 'same' AND (low_id = ? OR high_id = ?)",
+            (listing_id, listing_id),
+        )
+        for other in others:
+            low, high = _pair(listing_id, other)
+            conn.execute(
+                "INSERT OR REPLACE INTO dedupe_overrides (low_id, high_id, verdict, created_at)"
+                " VALUES (?, ?, 'different', ?)",
+                (low, high, _now()),
+            )
+        # Members that were linked to each other only through the split-out listing stay
+        # together: re-link those manual partners (and only them) to the smallest of them.
+        kept = sorted(p for p in partners if p in others)
+        for other in kept[1:]:
+            conn.execute(
+                "INSERT OR IGNORE INTO dedupe_overrides (low_id, high_id, verdict, created_at)"
+                " VALUES (?, ?, 'same', ?)",
+                (kept[0], other, _now()),
+            )
+        _recompute_groups(conn, row["region"])
 
 
 def group_members(conn: sqlite3.Connection, group_id: int) -> list[sqlite3.Row]:
