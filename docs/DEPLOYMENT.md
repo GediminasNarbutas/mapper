@@ -233,6 +233,11 @@ to the site, so only raise it where you want removals tracked.
 in a headed browser, on a private Xvfb inside the container. Their CAPTCHA clearance is bound to the
 browser identity, so a headless run would never reuse a solve. Empty means none. In dev, those sources open visible Chromium windows during runs, and a Linux dev box without DISPLAY will fail them.
 
+`SCRAPE_UNAUTOMATED_SOURCES` (default `aruodas`) lists sources whose Chromium is started as a plain
+process, without Playwright's automation flags, and attached to over CDP on 127.0.0.1 (a random free
+port, never exposed). aruodas.lt rejects every Playwright-launched browser, even headed. These
+sources are always headed too, for both scraping and the CAPTCHA solve window. Empty means none.
+
 For a quick trial first, in `.env` set `SOURCES=domoplius,kampas,capital`, `SCRAPE_MAX_PAGES=1`,
 `SCRAPE_MAX_DETAILS=2`, run `docker compose up -d`, scrape, and remove those lines afterwards.
 

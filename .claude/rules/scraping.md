@@ -46,8 +46,13 @@
    with the same profile, window options and display type as the solve window. Clearance cookies
    are bound to the browser identity, so NEVER switch user agent or headless mode between solve
    and scrape.
-6. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-evasion plugins, residential
-   proxies, faking clicks on challenges.
+   Sources in `SCRAPE_UNAUTOMATED_SOURCES` (default aruodas, always headed too) run in a plain
+   Chromium process that Playwright attaches to over CDP on 127.0.0.1, so the site sees no
+   automation flags (`navigator.webdriver` false), for both scrape and solve. Decided by the owner
+   on 2026-12-04 after aruodas rejected every Playwright-launched browser.
+6. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-spoofing plugins (the CDP
+   attach of rule 5 is the only sanctioned exception), residential/rotating proxies, faking clicks
+   on challenges.
 
 ## Data extraction
 - Extract: source_id, url, title, type, price (EUR int), area_m2, plot_ares (land), rooms, address,

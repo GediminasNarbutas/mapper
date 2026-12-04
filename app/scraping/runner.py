@@ -588,6 +588,7 @@ def run_scrape(
                 fetcher = BrowserFetcher(  # starts Chromium lazily
                     settings.browser_dir,
                     headed_sites=frozenset(settings.scrape_headed_sources),
+                    unautomated_sites=frozenset(settings.scrape_unautomated_sources),
                     in_container=settings.in_container,
                 )
         geocoder = geocoder or Geocoder(conn, client=http)  # shares (and never closes) `http`

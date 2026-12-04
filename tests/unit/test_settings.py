@@ -141,3 +141,18 @@ def test_headed_sources_empty_string_means_none() -> None:
 def test_headed_sources_custom_list_is_trimmed_and_lowercased() -> None:
     env = {**GOOD, "SCRAPE_HEADED_SOURCES": " Skelbiu , domoplius ,"}
     assert load_settings(env).scrape_headed_sources == ("skelbiu", "domoplius")
+
+
+def test_unautomated_sources_default_is_aruodas() -> None:
+    assert load_settings(dict(GOOD)).scrape_unautomated_sources == ("aruodas",)
+
+
+def test_unautomated_sources_empty_string_means_none() -> None:
+    assert (
+        load_settings({**GOOD, "SCRAPE_UNAUTOMATED_SOURCES": ""}).scrape_unautomated_sources == ()
+    )
+
+
+def test_unautomated_sources_custom_list_is_trimmed_and_lowercased() -> None:
+    env = {**GOOD, "SCRAPE_UNAUTOMATED_SOURCES": " Aruodas , skelbiu ,"}
+    assert load_settings(env).scrape_unautomated_sources == ("aruodas", "skelbiu")

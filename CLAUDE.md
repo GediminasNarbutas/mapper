@@ -119,4 +119,4 @@ bash scripts/build.sh                build + start the container with its git ve
 - Don't modify files outside this repository.
 - Don't commit `.env`, `secrets/`, `data/`, browser profiles, cookies, or thumbnails.
 - Don't expose any port beyond the single app port, and never on 0.0.0.0 in production compose.
-- Don't use paid CAPTCHA solvers or stealth/fingerprint-spoofing plugins (see `.claude/rules/scraping.md`).
+- Don't use paid CAPTCHA solvers or stealth/fingerprint-spoofing plugins (see `.claude/rules/scraping.md`; the owner-approved CDP attach for `SCRAPE_UNAUTOMATED_SOURCES` is the exception).

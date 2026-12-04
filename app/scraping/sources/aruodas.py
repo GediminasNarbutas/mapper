@@ -11,7 +11,9 @@ settlement. 25 ads per page; at the time of writing about 22 pages of apartments
 5 of land (SCRAPE_MAX_PAGES caps this).
 
 Anti-bot: scraped HEADED with the solve window's identity (SCRAPE_HEADED_SOURCES): PerimeterX
-clearance is bound to the user agent, so a headless run never reused a solve.
+clearance is bound to the user agent, so a headless run never reused a solve. It is also in
+SCRAPE_UNAUTOMATED_SOURCES: Chromium runs as a plain process and Playwright attaches over
+CDP, because PerimeterX rejects every browser Playwright launches (owner decision, 2026-12-04).
 Anti-bot (checked 2026-11-10): PerimeterX. One headless load through the persistent profile got
 HTTP 403 (a blocked page is "Access to this page has been denied" with a press-and-hold challenge,
 `px-captcha-wrapper`). The status and both markers are block signals in `app/scraping/browser.py`,

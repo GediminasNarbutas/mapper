@@ -12,6 +12,8 @@ import logging
 import os
 import random
 import re
+import socket
+import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -148,6 +150,122 @@ WINDOW_ARGS = ("--window-position=0,0", "--window-size=1440,960")
 
 _SITE_NAME = re.compile(r"^[a-z0-9_-]+$")
 
+CDP_START_TIMEOUT_S = 15.0
+CDP_STOP_TIMEOUT_S = 10.0
+APP_PAGE_WAIT_S = 10.0
+SOLVE_PLACEHOLDER_PAGE = "data:text/html,<title>Loading the challenge</title>"
+
+
+def _free_port() -> int:
+    """A currently unused TCP port on 127.0.0.1 (bind to port 0 and let the OS choose)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _wait_for_debug_port(proc: Any, port: int, timeout: float) -> None:
+    """Wait until Chromium accepts connections on 127.0.0.1:`port`. Fails fast if the process
+    already exited (e.g. the profile is open in another Chromium window, which takes over the
+    launch), and raises RuntimeError after `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(
+                "Chromium exited before opening its debugging port "
+                "(profile already open in another Chromium window?)"
+            )
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            return
+        except OSError:
+            time.sleep(0.2)
+    raise RuntimeError(f"browser did not open its debugging port within {timeout}s")
+
+
+def _stop_unautomated(proc: Any, browser: Any) -> None:
+    """End the Chromium process: ask it to exit cleanly first (so a just-solved clearance cookie
+    is flushed to the profile), then disconnect, then terminate/kill if it lingers.
+    Best effort, never raises."""
+    if browser is not None:
+        try:
+            browser.new_browser_cdp_session().send("Browser.close")
+        except Exception:  # noqa: BLE001 - Chromium may drop the connection before replying
+            logger.debug("Browser.close over CDP raised", exc_info=True)
+        try:
+            proc.wait(timeout=CDP_STOP_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - fall through to terminate
+            logger.warning("event=browser_clean_exit_timeout")
+    try:
+        if browser is not None:
+            browser.close()
+    except Exception:  # noqa: BLE001 - closing is best effort, nothing to recover
+        logger.warning("disconnecting from browser failed", exc_info=True)
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=CDP_STOP_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=CDP_STOP_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - nothing more we can do about a stuck process
+        logger.warning("stopping browser process failed", exc_info=True)
+
+
+def _launch_unautomated(
+    playwright: Any, profile: Path, *, display: str | None, app_url: str | None
+) -> tuple[Any, Any, Any]:
+    """Start the Playwright Chromium as a PLAIN process (no --enable-automation & co, so
+    navigator.webdriver is false) and attach over CDP. Returns (process, browser, context).
+    The debugging port listens on 127.0.0.1 only. No process is left behind on any error."""
+    # We pick the port ourselves. NOT --remote-debugging-port=0: that makes Chromium set
+    # navigator.webdriver = true (verified 2026-12-04 on Chromium 156), an explicit number does not.
+    # (Chromium writes no DevToolsActivePort file for an explicit port, so we probe the socket.)
+    port = _free_port()
+    args = [
+        playwright.chromium.executable_path,
+        f"--user-data-dir={profile}",
+        f"--remote-debugging-port={port}",
+        "--remote-debugging-address=127.0.0.1",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--lang=lt-LT",
+        *WINDOW_ARGS,
+    ]
+    if os.environ.get("IN_CONTAINER") == "1":  # same reasoning as chromium_sandbox below
+        args.append("--no-sandbox")
+    if app_url:
+        args.append(f"--app={app_url}")
+    else:
+        # A real start URL would leave contexts[0].pages empty right after connecting.
+        args.append("about:blank")
+    proc = subprocess.Popen(  # noqa: S603 - fixed argv from our own Chromium binary
+        args,
+        env=browser_env(display),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    browser = None
+    try:
+        _wait_for_debug_port(proc, port, CDP_START_TIMEOUT_S)
+        browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        ctx = browser.contexts[0]
+        if app_url and not ctx.pages:
+            # The app window may attach a moment after connecting. Wait for Playwright's "page"
+            # event: a plain sleep would never see it (the sync API only processes events
+            # inside its own calls).
+            try:
+                ctx.wait_for_event("page", timeout=APP_PAGE_WAIT_S * 1000)
+            except Exception:  # noqa: BLE001 - begin_solve falls back to new_page
+                logger.debug("no app page event", exc_info=True)
+            if not ctx.pages:
+                logger.warning("event=solve_app_page_missing site=%s", profile.name)
+        ctx.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
+    except BaseException:
+        _stop_unautomated(proc, browser)
+        raise
+    return proc, browser, ctx
+
 
 class BrowserFetcher:
     """Loads pages in a per-site persistent Chromium context."""
@@ -160,6 +278,7 @@ class BrowserFetcher:
         limiter: RateLimiter | None = None,
         headed_sites: frozenset[str] = frozenset(),
         in_container: bool = False,
+        unautomated_sites: frozenset[str] = frozenset(),
     ) -> None:
         self.browser_dir = browser_dir
         self.headless = headless
@@ -167,6 +286,10 @@ class BrowserFetcher:
         # (user agent, GPU) matches the solve window. In the container that needs an X display.
         self.headed_sites = headed_sites
         self.in_container = in_container
+        # Sites started as a plain Chromium process and attached to over CDP (no automation
+        # flags). They are always headed. site -> (process, Browser) while open.
+        self.unautomated_sites = unautomated_sites
+        self._unautomated: dict[str, tuple[Any, Any]] = {}
         self._scrape_xvfb: Any = None
         self.limiter = limiter or RateLimiter()
         self._playwright: Any = None
@@ -193,9 +316,11 @@ class BrowserFetcher:
         # (cap_drop ALL, non-root uid) does not have. The container itself is the sandbox
         # there (Dockerfile sets IN_CONTAINER=1); on a dev machine keep Chromium's sandbox on.
         solving = site in self._headed
-        headed = solving or site in self.headed_sites
+        unautomated = site in self.unautomated_sites
+        headed = solving or unautomated or site in self.headed_sites
         options: dict[str, Any] = {}
         display: str | None = None
+        app_url: str | None = None
         if headed:
             # A human works in the solve window: natural size, not Playwright's fixed viewport.
             # The scrape window uses the very same options so the identity does not change.
@@ -208,15 +333,25 @@ class BrowserFetcher:
                 and self._solve_url
                 and self._solve_url.split(":", 1)[0] in ("http", "https", "data")
             ):
-                args.append(f"--app={self._solve_url}")
+                app_url = self._solve_url
+                args.append(f"--app={app_url}")
             options["args"] = args
             display = self._display if solving else self._scrape_display()
-        logger.info(
-            "event=browser_launch site=%s mode=%s display=%s",
-            site,
-            "headed" if headed else "headless",
-            display,
-        )
+        mode = "unautomated" if unautomated else "headed" if headed else "headless"
+        logger.info("event=browser_launch site=%s mode=%s display=%s", site, mode, display)
+        if unautomated:
+            # The attached Playwright never sees an app window that starts on a real web page
+            # (verified 2026-12-04), so the solve window opens on a local placeholder page and
+            # begin_solve then navigates it to the blocked page.
+            proc, browser, ctx = _launch_unautomated(
+                self._playwright,
+                profile,
+                display=display,
+                app_url=SOLVE_PLACEHOLDER_PAGE if app_url else None,
+            )
+            self._unautomated[site] = (proc, browser)
+            self._contexts[site] = ctx
+            return ctx
         ctx = self._playwright.chromium.launch_persistent_context(
             str(profile),
             headless=self.headless and not headed,
@@ -293,19 +428,27 @@ class BrowserFetcher:
 
     def _close_context(self, site: str) -> None:
         ctx = self._contexts.pop(site, None)
-        if ctx is not None:
+        external = self._unautomated.pop(site, None)
+        if external is not None:
+            _stop_unautomated(*external)
+        elif ctx is not None:
             try:
                 ctx.close()
             except Exception:  # noqa: BLE001 - closing is best effort, nothing to recover
                 logger.warning("closing browser context failed", exc_info=True)
 
     def close(self) -> None:
-        for ctx in self._contexts.values():
+        for site, ctx in self._contexts.items():
+            if site in self._unautomated:
+                continue  # stopped below: disconnect + end the process
             try:
                 ctx.close()
             except Exception:  # noqa: BLE001 - closing is best effort, nothing to recover
                 logger.warning("closing browser context failed", exc_info=True)
         self._contexts.clear()
+        for external in self._unautomated.values():
+            _stop_unautomated(*external)
+        self._unautomated.clear()
         if self._scrape_xvfb is not None:
             from app.scraping import display
 

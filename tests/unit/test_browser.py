@@ -351,3 +351,348 @@ def test_window_is_wide_enough_for_skelbius_desktop_site_and_fits_the_screen() -
     assert width - 40 >= 1280  # generous allowance for window chrome
     screen_w, screen_h, _ = (int(n) for n in display.SCREEN.split("x"))
     assert screen_w >= width and screen_h >= height
+
+
+# ---- unautomated sources: plain Chromium process + CDP attach --------------------------------
+
+
+class _FakeProc:
+    def __init__(self, events: list, wait_raises: bool = False) -> None:
+        self.events = events
+        self.terminated = False
+        self.killed = False
+        self.exited = False  # set when Chromium "exits" by itself
+        self._wait_raises = wait_raises
+
+    def poll(self):
+        return 0 if self.exited else None
+
+    def terminate(self):
+        self.terminated = True
+        self.events.append("terminate")
+
+    def kill(self):
+        self.killed = True
+        self.events.append("kill")
+
+    def wait(self, timeout=None):
+        if self._wait_raises and not self.killed and not self.exited:
+            import subprocess
+
+            raise subprocess.TimeoutExpired("chrome", timeout)
+
+
+class _CdpHarness:
+    """Fake playwright (+ Popen and port wait) that records the plain-process launch."""
+
+    def __init__(
+        self,
+        monkeypatch,
+        *,
+        port_ready: bool = True,
+        connect_fails: bool = False,
+        empty_pages: bool = False,
+        cdp_close: str = "ignored",  # "ignored" | "exits" | "fails"
+    ):
+        import app.scraping.browser as mod
+
+        self.popen_calls: list[tuple[list, dict]] = []
+        self.events: list[str] = []
+        self.waited_events: list[tuple[str, float]] = []
+        self.proc = _FakeProc(self.events)
+        self.connected: list[str] = []
+        self.browser_closed = 0
+        self.persistent_launches = 0
+        h = self
+
+        class Page:
+            def goto(self, *a, **k):
+                pass
+
+        class Ctx:
+            pages = [] if empty_pages else [Page()]
+
+            def set_default_navigation_timeout(self, ms):
+                pass
+
+            def new_page(self):
+                return Page()
+
+            def wait_for_event(self, event, timeout):
+                h.waited_events.append((event, timeout))
+                raise TimeoutError("no page")
+
+            def close(self):
+                pass
+
+        class CdpSession:
+            def send(self, method):
+                h.events.append(method)
+                if cdp_close == "fails":
+                    raise RuntimeError("cdp gone")
+                if cdp_close == "exits":
+                    h.proc.exited = True
+
+        class Browser:
+            contexts = [Ctx()]
+
+            def new_browser_cdp_session(self):
+                return CdpSession()
+
+            def close(self):
+                h.browser_closed += 1
+                h.events.append("disconnect")
+
+        class Chromium:
+            executable_path = "/fake/chrome"
+
+            def connect_over_cdp(self, url):
+                h.connected.append(url)
+                if connect_fails:
+                    raise RuntimeError("cdp refused")
+                return Browser()
+
+            def launch_persistent_context(self, *a, **k):
+                h.persistent_launches += 1
+                return Ctx()
+
+        class Playwright:
+            chromium = Chromium()
+
+            def stop(self):
+                pass
+
+        def fake_popen(args, **kwargs):
+            h.popen_calls.append((args, kwargs))
+            return h.proc
+
+        def fake_wait(proc, port, timeout):
+            if not port_ready:
+                raise RuntimeError("browser did not open its debugging port")
+
+        monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(mod, "_free_port", lambda: 9333)
+        monkeypatch.setattr(mod, "_wait_for_debug_port", fake_wait)
+        self.playwright = Playwright()
+
+
+def _unauto(tmp_path, harness) -> BrowserFetcher:
+    fetcher = BrowserFetcher(tmp_path, unautomated_sites=frozenset({"aruodas"}))
+    fetcher._playwright = harness.playwright
+    return fetcher
+
+
+def test_unautomated_site_starts_a_plain_chromium_and_attaches_over_cdp(
+    tmp_path, monkeypatch
+) -> None:
+    from app.scraping.browser import WINDOW_ARGS
+
+    monkeypatch.delenv("IN_CONTAINER", raising=False)
+    h = _CdpHarness(monkeypatch)
+    fetcher = _unauto(tmp_path, h)
+    ctx = fetcher._context("aruodas")
+    args, kwargs = h.popen_calls[0]
+    assert args[0] == "/fake/chrome"
+    assert f"--user-data-dir={tmp_path / 'aruodas'}" in args
+    assert "--remote-debugging-port=9333" in args
+    # Regression: port 0 makes Chromium set navigator.webdriver = true (verified 2026-12-04).
+    assert "--remote-debugging-port=0" not in args
+    assert "--remote-debugging-address=127.0.0.1" in args
+    assert {"--no-first-run", "--no-default-browser-check", "--lang=lt-LT"} <= set(args)
+    assert set(WINDOW_ARGS) <= set(args)
+    assert "--no-sandbox" not in args
+    assert not any("automation" in a for a in args)
+    assert args[-1] == "about:blank"
+    assert not any(a.startswith("--app") for a in args)
+    assert h.connected == ["http://127.0.0.1:9333"]
+    assert h.persistent_launches == 0
+    assert fetcher._context("aruodas") is ctx  # cached
+    assert len(h.popen_calls) == 1
+
+
+def test_unautomated_popen_hides_output_and_uses_the_filtered_env(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    for name, value in SECRETS.items():
+        monkeypatch.setenv(name, value)
+    h = _CdpHarness(monkeypatch)
+    _unauto(tmp_path, h)._context("aruodas")
+    _, kwargs = h.popen_calls[0]
+    assert kwargs["stdout"] is subprocess.DEVNULL and kwargs["stderr"] is subprocess.DEVNULL
+    assert not set(SECRETS) & set(kwargs["env"])
+
+
+def test_unautomated_adds_no_sandbox_only_in_the_container(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("IN_CONTAINER", "1")
+    h = _CdpHarness(monkeypatch)
+    _unauto(tmp_path, h)._context("aruodas")
+    assert "--no-sandbox" in h.popen_calls[0][0]
+
+
+def test_unautomated_solve_window_opens_app_mode_on_a_placeholder(tmp_path, monkeypatch) -> None:
+    import app.scraping.browser as mod
+
+    h = _CdpHarness(monkeypatch)
+    fetcher = _unauto(tmp_path, h)
+    fetcher.begin_solve("aruodas", "https://example.com/x", ":99")
+    args, kwargs = h.popen_calls[0]
+    # A real web page as app start page is never seen by the attached Playwright, so the
+    # window opens on a local placeholder and begin_solve navigates it to the blocked page.
+    assert f"--app={mod.SOLVE_PLACEHOLDER_PAGE}" in args
+    assert not any("example.com" in a for a in args)
+    assert "about:blank" not in args
+    assert kwargs["env"]["DISPLAY"] == ":99"
+
+
+def test_unautomated_solve_waits_for_the_app_page_then_falls_back(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    import app.scraping.browser as mod
+
+    h = _CdpHarness(monkeypatch, empty_pages=True)
+    with caplog.at_level("WARNING"):
+        _unauto(tmp_path, h).begin_solve("aruodas", "https://example.com/x", None)
+    # It waited for Playwright's page event (a sleep loop would never see the page appear).
+    assert h.waited_events == [("page", mod.APP_PAGE_WAIT_S * 1000)]
+    assert "event=solve_app_page_missing site=aruodas" in caplog.text
+
+
+def test_solve_argv_differs_from_scrape_argv_only_in_the_start_page(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    _unauto(tmp_path, h)._context("aruodas")
+    _unauto(tmp_path, h).begin_solve("aruodas", "https://example.com/x", None)
+    scrape, solve = h.popen_calls[0][0], h.popen_calls[1][0]
+    assert scrape[:-1] == solve[:-1]
+    assert scrape[-1] == "about:blank"
+    assert solve[-1].startswith("--app=data:")
+
+
+def test_close_disconnects_then_terminates_the_process(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    fetcher = _unauto(tmp_path, h)
+    fetcher._context("aruodas")
+    fetcher.close()
+    assert h.browser_closed == 1
+    assert h.proc.terminated and not h.proc.killed
+
+
+def test_end_solve_terminates_the_process_and_next_fetch_starts_a_new_one(
+    tmp_path, monkeypatch
+) -> None:
+    h = _CdpHarness(monkeypatch)
+    fetcher = _unauto(tmp_path, h)
+    fetcher.begin_solve("aruodas", "https://example.com/x", None)
+    fetcher.end_solve("aruodas")
+    assert h.proc.terminated and h.browser_closed == 1
+    fetcher._context("aruodas")
+    assert len(h.popen_calls) == 2
+    assert "--app=https://example.com/x" not in h.popen_calls[1][0]
+    assert h.popen_calls[1][0][-1] == "about:blank"
+
+
+def test_close_asks_chromium_to_exit_cleanly_before_terminating(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    fetcher = _unauto(tmp_path, h)
+    fetcher._context("aruodas")
+    fetcher.close()
+    assert h.events.index("Browser.close") < h.events.index("terminate")
+
+
+def test_clean_exit_means_no_terminate(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch, cdp_close="exits")
+    fetcher = _unauto(tmp_path, h)
+    fetcher._context("aruodas")
+    fetcher.close()
+    assert "Browser.close" in h.events and not h.proc.terminated
+
+
+def test_failing_cdp_close_still_terminates(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch, cdp_close="fails")
+    fetcher = _unauto(tmp_path, h)
+    fetcher._context("aruodas")
+    fetcher.close()
+    assert h.proc.terminated
+
+
+def test_a_stuck_process_is_killed_and_close_never_raises(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    h.proc = _FakeProc(h.events, wait_raises=True)
+    fetcher = _unauto(tmp_path, h)
+    fetcher._context("aruodas")
+    fetcher.close()
+    assert h.proc.terminated and h.proc.killed
+
+
+def test_connect_failure_terminates_the_process(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch, connect_fails=True)
+    fetcher = _unauto(tmp_path, h)
+    with pytest.raises(RuntimeError, match="cdp refused"):
+        fetcher._context("aruodas")
+    assert h.proc.terminated
+    assert "aruodas" not in fetcher._contexts and not fetcher._unautomated
+
+
+def test_port_timeout_terminates_the_process_and_raises(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch, port_ready=False)
+    fetcher = _unauto(tmp_path, h)
+    with pytest.raises(RuntimeError, match="debugging port"):
+        fetcher._context("aruodas")
+    assert h.proc.terminated
+    assert h.connected == []
+
+
+def test_sites_not_listed_still_use_launch_persistent_context(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    fetcher = _unauto(tmp_path, h)
+    fetcher._context("domoplius")
+    assert h.persistent_launches == 1
+    assert h.popen_calls == []
+
+
+def test_unautomated_sites_are_headed_even_when_not_in_headed_sites(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    fetcher = BrowserFetcher(tmp_path, headed_sites=frozenset(), unautomated_sites=frozenset({"x"}))
+    fetcher._playwright = h.playwright
+    fetcher._context("x")
+    assert h.popen_calls and h.persistent_launches == 0
+    assert not any("headless" in a for a in h.popen_calls[0][0])
+
+
+def test_wait_for_debug_port_returns_once_the_port_accepts_connections() -> None:
+    import socket
+
+    from app.scraping.browser import _wait_for_debug_port
+
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        _wait_for_debug_port(_FakeProc([]), server.getsockname()[1], 5.0)  # no exception
+
+
+def test_wait_for_debug_port_fails_fast_when_chromium_exited() -> None:
+    from app.scraping.browser import _wait_for_debug_port
+
+    proc = _FakeProc([])
+    proc.exited = True
+    with pytest.raises(RuntimeError, match="exited before opening its debugging port"):
+        _wait_for_debug_port(proc, 1, 60.0)
+
+
+def test_wait_for_debug_port_times_out_when_nothing_listens(monkeypatch) -> None:
+    import app.scraping.browser as mod
+
+    def refuse(*args, **kwargs):
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(mod.socket, "create_connection", refuse)
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    ticks = iter(range(0, 1000))
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(ticks) * 1.0)
+    with pytest.raises(RuntimeError, match="within"):
+        mod._wait_for_debug_port(_FakeProc([]), 41234, 5.0)
+
+
+def test_free_port_returns_a_usable_loopback_port() -> None:
+    from app.scraping.browser import _free_port
+
+    assert 0 < _free_port() < 65536

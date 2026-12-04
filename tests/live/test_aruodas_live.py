@@ -27,6 +27,7 @@ def test_first_apartments_page_parses() -> None:
     fetcher = BrowserFetcher(
         PROFILES,
         headed_sites=frozenset({SOURCE.name}),
+        unautomated_sites=frozenset({SOURCE.name}),
         in_container=os.environ.get("IN_CONTAINER") == "1",
     )
     try:

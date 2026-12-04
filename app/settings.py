@@ -89,6 +89,9 @@ def read_build_info(path: Path) -> dict[str, str]:
 
 # Bot-protected sources whose clearance cookies need one stable (headed) browser identity.
 DEFAULT_HEADED_SOURCES = ("aruodas", "skelbiu")
+# Sources run in a plain Chromium process that Playwright only attaches to over CDP, so the site
+# sees no automation flags (navigator.webdriver is false). Owner decision, see scraping rules.
+DEFAULT_UNAUTOMATED_SOURCES = ("aruodas",)
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,8 @@ class Settings:
     # clearance cookies are bound to the browser's user agent, so headless runs would never reuse
     # a solve. Names are not validated, like `sources`.
     scrape_headed_sources: tuple[str, ...] = DEFAULT_HEADED_SOURCES
+    # Sources launched without automation flags (always headed too). Names are not validated.
+    scrape_unautomated_sources: tuple[str, ...] = DEFAULT_UNAUTOMATED_SOURCES
     scheduler_enabled: bool = True
     log_level: str = "INFO"
     # Politeness caps per source and run. A first run on a big site converges over a few days
@@ -257,6 +262,12 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         if headed_raw is None
         else tuple(n.strip().lower() for n in headed_raw.split(",") if n.strip())
     )
+    unautomated_raw = environ.get("SCRAPE_UNAUTOMATED_SOURCES")
+    unautomated_sources = (
+        DEFAULT_UNAUTOMATED_SOURCES
+        if unautomated_raw is None
+        else tuple(n.strip().lower() for n in unautomated_raw.split(",") if n.strip())
+    )
     in_container = environ.get("IN_CONTAINER") == "1"
     if in_container:
         # Only the file baked into the image counts: environment variables (.env, compose) must
@@ -279,6 +290,7 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         tz=environ.get("TZ", "Europe/Vilnius"),
         sources=source_names,
         scrape_headed_sources=headed_sources,
+        scrape_unautomated_sources=unautomated_sources,
         scheduler_enabled=environ.get("SCHEDULER_ENABLED", "true").strip().lower()
         not in ("0", "false", "no", "off"),
         log_level=log_level,

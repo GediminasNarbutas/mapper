@@ -7,6 +7,9 @@
   This is defense-in-depth only (Docker NAT can mask client IPs), not the primary control.
 - No router port forwarding, UPnP, or tunnels. noVNC/websockify and Xvfb listen on **container
   localhost only**, and are reachable solely through the app's authenticated `/captcha/*` proxy.
+- The Chromium of `SCRAPE_UNAUTOMATED_SOURCES` has an unauthenticated CDP debugging port on
+  127.0.0.1 while it runs: any local process could drive it and read its cookies. Acceptable in
+  the single-purpose container; on a dev machine it is exposed to other local processes.
 - Container does not need inbound access to anything else. Outbound: target sites, Nominatim,
   OSM tiles (fetched by the browser client), Discord webhook.
 
