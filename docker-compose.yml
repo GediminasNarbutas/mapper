@@ -40,6 +40,15 @@ services:
       # folder does not exist Docker creates an empty one, which is harmless.
       - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
     shm_size: 1gb
+    # Resource caps, so a runaway Chromium cannot starve the rest of the server. A run keeps ONE
+    # Chromium open at a time (~300-700 MB; shm_size above only counts against the memory limit
+    # while Chromium really uses it), plus the app, Xvfb and x11vnc (small). memswap_limit equal
+    # to mem_limit means no swap beyond the limit. Raise via .env on big-city runs (see
+    # docs/DEPLOYMENT.md, Resource limits).
+    mem_limit: ${MEM_LIMIT:-2g}
+    memswap_limit: ${MEM_LIMIT:-2g}
+    cpus: ${CPU_LIMIT:-2.0}
+    pids_limit: ${PIDS_LIMIT:-2048}
     # Read-only root filesystem: only /app/data (volume) and these in-memory dirs are writable.
     # Chromium and Xvfb/x11vnc keep their scratch files in /tmp; Chromium's profile and cache
     # live under HOME=/app/data/home.

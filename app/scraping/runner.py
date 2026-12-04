@@ -255,6 +255,16 @@ def start_background(
     return True
 
 
+def _release_browser(fetcher: Any, site: str) -> None:
+    """Close the site's browser after its last job (frees ~300-700 MB). Never fails the run."""
+    if fetcher is None:
+        return
+    try:
+        fetcher.close_site(site)
+    except Exception:  # noqa: BLE001 - the browser is closed again at the end of the run
+        logger.warning("event=close_site_failed site=%r", site, exc_info=True)
+
+
 def plan_jobs(sources: list[Source], regions: list[str]) -> list[tuple[Source, str | None]]:
     """The (source, region) jobs a run does: sources outermost so one site's pages stay together
     and the per-site rate limit is shared. A region-agnostic source is ONE job with region None,
@@ -816,6 +826,8 @@ def _run_scrape(
         # Blocked sources are parked and handled last (see _solve_blocked_source). Once a source
         # is blocked, its remaining regions are not requested again in this run.
         parked: dict[str, _Parked] = {}
+        # One Chromium at a time: a site's browser is closed right after its LAST planned job.
+        last_job = {source.name: i for i, (source, _region) in enumerate(jobs)}
         # Every job gets its row now, 'pending', so the UI can list what is still to come.
         rows: list[int] = []
         for source, region in jobs:
@@ -823,28 +835,35 @@ def _run_scrape(
             rows.append(repo.create_run_source(conn, run_id, source.name, region, "pending"))
         progress.begin(run_id, len(jobs))
         for index, (source, region) in enumerate(jobs):
-            res, run_source_id = result.sources[index], rows[index]
-            if stop_requested():
-                res.status, res.error = "stopped", STOPPED_MESSAGE + " (not started)"
+            try:
+                res, run_source_id = result.sources[index], rows[index]
+                if stop_requested():
+                    res.status, res.error = "stopped", STOPPED_MESSAGE + " (not started)"
+                    _record_source(ctx, run_source_id, res)
+                    progress.job_done()
+                    continue
+                if source.name in parked:
+                    res.status, res.error = "blocked", "skipped: source blocked earlier in this run"
+                    _record_source(ctx, run_source_id, res)
+                    parked[source.name].jobs.append((region, run_source_id, index))
+                    progress.job_done()
+                    continue
+                ctx.region = region
+                repo.start_run_source(conn, run_source_id)
+                progress.job_started(source.name, region)
+                blocked_url = _attempt_source(ctx, source, res)
                 _record_source(ctx, run_source_id, res)
                 progress.job_done()
-                continue
-            if source.name in parked:
-                res.status, res.error = "blocked", "skipped: source blocked earlier in this run"
-                _record_source(ctx, run_source_id, res)
-                parked[source.name].jobs.append((region, run_source_id, index))
-                progress.job_done()
-                continue
-            ctx.region = region
-            repo.start_run_source(conn, run_source_id)
-            progress.job_started(source.name, region)
-            blocked_url = _attempt_source(ctx, source, res)
-            _record_source(ctx, run_source_id, res)
-            progress.job_done()
-            if blocked_url is not None:
-                parked[source.name] = _Parked(
-                    source, blocked_url, res.error or "blocked", [(region, run_source_id, index)]
-                )
+                if blocked_url is not None:
+                    parked[source.name] = _Parked(
+                        source,
+                        blocked_url,
+                        res.error or "blocked",
+                        [(region, run_source_id, index)],
+                    )
+            finally:
+                if last_job[source.name] == index:
+                    _release_browser(fetcher, source.name)
         for entry in parked.values():
             if stop_requested():
                 _mark_stopped(ctx, entry, solved_positions=set())
@@ -856,10 +875,13 @@ def _run_scrape(
                 solved = _solve_blocked_source(ctx, entry, notifier)
             except Exception as exc:  # noqa: BLE001 - e.g. no display tools: stays blocked
                 logger.exception("event=solve_failed site=%r", entry.source.name)
-                text = (
-                    f"{entry.reason[:100]} — the CAPTCHA window could not open "
-                    f"({type(exc).__name__}: {str(exc)[:150]})"
+                # The whole text is stored under ERROR_MAX_CHARS, so the exception gets what the
+                # short prefix leaves (the CDP attach error carries its debug-file path early).
+                prefix = (
+                    f"{entry.reason[:60]} — the CAPTCHA window could not open "
+                    f"({type(exc).__name__}: "
                 )
+                text = prefix + f"{exc}"[: ERROR_MAX_CHARS - len(prefix) - 1] + ")"
                 _explain_unsolved(ctx, entry, set(), text, replace=True)
                 try:
                     notifier.failure(f"{entry.source.name} CAPTCHA window", text)

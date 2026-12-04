@@ -67,6 +67,10 @@ class FakeBlockFetcher:
         if self._real is not None:
             self._real.end_solve(site)
 
+    def close_site(self, site: str) -> None:
+        if self._real is not None:
+            self._real.close_site(site)
+
     def close(self) -> None:
         if self._real is not None:
             self._real.close()

@@ -66,12 +66,16 @@ class FakeFetcher:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
         self.errors: dict[str, Exception] = {}  # url -> exception to raise
+        self.closed_sites: list[str] = []
 
     def fetch(self, site: str, url: str) -> FetchedPage:
         self.calls.append((site, url))
         if url in self.errors:
             raise self.errors[url]
         return FetchedPage(url=url, status=200, html="")
+
+    def close_site(self, site: str) -> None:
+        self.closed_sites.append(site)
 
     def close(self) -> None:
         pass
@@ -747,3 +751,43 @@ def test_ignore_does_not_affect_new_alerts_or_other_drops(settings, conn) -> Non
     result = go(settings, [a])
     assert [e.source_id for e in result.price_drops] == ["2"]
     assert [e.source_id for e in result.new_in_polygon] == ["3"]
+
+
+def test_each_sites_browser_is_closed_after_its_last_job_before_the_next_site(
+    settings, conn
+) -> None:
+    events: list[str] = []
+
+    class Ordered(FakeFetcher):
+        def fetch(self, site, url):
+            events.append(f"fetch {site}")
+            return super().fetch(site, url)
+
+        def close_site(self, site):
+            events.append(f"close {site}")
+            super().close_site(site)
+
+    pages = {"https://fake.lt/search": ([raw("1")], None)}
+    first, second = FakeSource("one", dict(pages)), FakeSource("two", dict(pages))
+    fetcher = Ordered()
+    go(settings, [first, second], fetcher)
+    assert fetcher.closed_sites == ["one", "two"]  # once per source, not once per region
+    assert events.index("close one") < events.index("fetch two")
+    assert events[-1] == "close two"
+
+
+def test_the_browser_is_closed_even_when_the_last_job_failed(settings, conn) -> None:
+    fetcher = FakeFetcher()
+    fetcher.errors["https://fake.lt/search"] = RuntimeError("boom")
+    go(settings, [FakeSource("one", {})], fetcher)
+    assert fetcher.closed_sites == ["one"]
+
+
+def test_a_failing_close_site_does_not_fail_the_run(settings, conn) -> None:
+    class BadClose(FakeFetcher):
+        def close_site(self, site):
+            raise RuntimeError("close failed")
+
+    pages = {"https://fake.lt/search": ([raw("1")], None)}
+    result = go(settings, [FakeSource("one", pages)], BadClose())
+    assert result.status == "ok"

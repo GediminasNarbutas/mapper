@@ -384,6 +384,17 @@ class _FakeProc:
             raise subprocess.TimeoutExpired("chrome", timeout)
 
 
+WS_URL = "ws://127.0.0.1:9333/devtools/browser/abc-123"
+TARGETS = [
+    {
+        "type": "page",
+        "url": "data:text/html,<title>Loading the challenge</title>",
+        "title": "Loading",
+    },
+    {"type": "service_worker", "url": "https://example.com/sw.js", "title": ""},
+]
+
+
 class _CdpHarness:
     """Fake playwright (+ Popen and port wait) that records the plain-process launch."""
 
@@ -392,7 +403,7 @@ class _CdpHarness:
         monkeypatch,
         *,
         port_ready: bool = True,
-        connect_fails: bool = False,
+        connect_fails: int = 0,  # how many connect attempts fail (any truthy: all of them)
         empty_pages: bool = False,
         cdp_close: str = "ignored",  # "ignored" | "exits" | "fails"
     ):
@@ -403,6 +414,8 @@ class _CdpHarness:
         self.waited_events: list[tuple[str, float]] = []
         self.proc = _FakeProc(self.events)
         self.connected: list[str] = []
+        self.connect_timeouts: list[float | None] = []
+        self.first_page_waits: list[tuple[str, str | None]] = []
         self.browser_closed = 0
         self.persistent_launches = 0
         h = self
@@ -448,10 +461,11 @@ class _CdpHarness:
         class Chromium:
             executable_path = "/fake/chrome"
 
-            def connect_over_cdp(self, url):
+            def connect_over_cdp(self, url, timeout=None):
                 h.connected.append(url)
-                if connect_fails:
-                    raise RuntimeError("cdp refused")
+                h.connect_timeouts.append(timeout)
+                if len(h.connected) <= int(connect_fails):
+                    raise RuntimeError("cdp refused\n  - <ws preparing> retrieving websocket url")
                 return Browser()
 
             def launch_persistent_context(self, *a, **k):
@@ -471,10 +485,22 @@ class _CdpHarness:
         def fake_wait(proc, port, timeout, profile=None, log=None):
             if not port_ready:
                 raise RuntimeError("browser did not open its debugging port")
+            return {"webSocketDebuggerUrl": WS_URL, "Browser": "Chrome/156.0"}
+
+        def fake_devtools_get(port, path, timeout=2.0):
+            assert path == "/json/list"
+            return TARGETS
 
         monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
         monkeypatch.setattr(mod, "_free_port", lambda: 9333)
-        monkeypatch.setattr(mod, "_wait_for_debug_port", fake_wait)
+        monkeypatch.setattr(mod, "_wait_for_devtools", fake_wait)
+        monkeypatch.setattr(mod, "_devtools_get", fake_devtools_get)
+
+        def fake_first_page(proc, port, *, site, app_url, timeout=0):
+            h.first_page_waits.append((site, app_url))
+            return True
+
+        monkeypatch.setattr(mod, "_wait_for_first_page", fake_first_page)
         self.playwright = Playwright()
 
 
@@ -506,7 +532,8 @@ def test_unautomated_site_starts_a_plain_chromium_and_attaches_over_cdp(
     assert not any("automation" in a for a in args)
     assert args[-1] == "about:blank"
     assert not any(a.startswith("--app") for a in args)
-    assert h.connected == ["http://127.0.0.1:9333"]
+    assert h.connected == [WS_URL]
+    assert h.connect_timeouts == [30_000.0]
     assert h.persistent_launches == 0
     assert fetcher._context("aruodas") is ctx  # cached
     assert len(h.popen_calls) == 1
@@ -630,7 +657,7 @@ def test_a_stuck_process_is_killed_and_close_never_raises(tmp_path, monkeypatch)
 
 
 def test_connect_failure_terminates_the_process(tmp_path, monkeypatch) -> None:
-    h = _CdpHarness(monkeypatch, connect_fails=True)
+    h = _CdpHarness(monkeypatch, connect_fails=2)
     fetcher = _unauto(tmp_path, h)
     with pytest.raises(RuntimeError, match="cdp refused"):
         fetcher._context("aruodas")
@@ -664,38 +691,186 @@ def test_unautomated_sites_are_headed_even_when_not_in_headed_sites(tmp_path, mo
     assert not any("headless" in a for a in h.popen_calls[0][0])
 
 
-def test_wait_for_debug_port_returns_once_the_port_accepts_connections() -> None:
-    import socket
+class _DevtoolsServer:
+    """A real loopback HTTP server that answers like Chromium's DevTools endpoint."""
 
-    from app.scraping.browser import _wait_for_debug_port
+    def __init__(self, version: dict | None) -> None:
+        import http.server
+        import json
+        import threading
 
-    with socket.socket() as server:
-        server.bind(("127.0.0.1", 0))
-        server.listen()
-        _wait_for_debug_port(_FakeProc([]), server.getsockname()[1], 5.0)  # no exception
+        body = json.dumps(version or {}).encode()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
 
 
-def test_wait_for_debug_port_fails_fast_when_chromium_exited() -> None:
-    from app.scraping.browser import _wait_for_debug_port
+def test_wait_for_devtools_returns_the_parsed_version_once_http_answers() -> None:
+    from app.scraping.browser import _wait_for_devtools
+
+    version = {"Browser": "Chrome/156.0", "webSocketDebuggerUrl": WS_URL}
+    server = _DevtoolsServer(version)
+    try:
+        assert _wait_for_devtools(_FakeProc([]), server.port, 5.0) == version
+    finally:
+        server.close()
+
+
+def test_wait_for_devtools_ignores_an_answer_without_websocket_url(monkeypatch) -> None:
+    import app.scraping.browser as mod
+
+    answers = iter([{}, {"webSocketDebuggerUrl": WS_URL}])
+    monkeypatch.setattr(mod, "_devtools_get", lambda port, path, timeout=2.0: next(answers))
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    assert mod._wait_for_devtools(_FakeProc([]), 1, 5.0)["webSocketDebuggerUrl"] == WS_URL
+
+
+def test_wait_for_devtools_fails_fast_when_chromium_exited() -> None:
+    from app.scraping.browser import _wait_for_devtools
 
     proc = _FakeProc([])
     proc.exited = True
     with pytest.raises(RuntimeError, match=r"exited \(code \d+\) before opening its debugging"):
-        _wait_for_debug_port(proc, 1, 60.0)
+        _wait_for_devtools(proc, 1, 60.0)
 
 
-def test_wait_for_debug_port_times_out_when_nothing_listens(monkeypatch) -> None:
+def test_wait_for_devtools_times_out_when_nothing_answers(monkeypatch) -> None:
     import app.scraping.browser as mod
 
     def refuse(*args, **kwargs):
         raise ConnectionRefusedError
 
-    monkeypatch.setattr(mod.socket, "create_connection", refuse)
+    monkeypatch.setattr(mod, "_devtools_get", refuse)
     monkeypatch.setattr(mod.time, "sleep", lambda s: None)
     ticks = iter(range(0, 1000))
     monkeypatch.setattr(mod.time, "monotonic", lambda: next(ticks) * 1.0)
-    with pytest.raises(RuntimeError, match="within"):
-        mod._wait_for_debug_port(_FakeProc([]), 41234, 5.0)
+    with pytest.raises(RuntimeError, match="did not open its debugging port within 5.0s"):
+        mod._wait_for_devtools(_FakeProc([]), 41234, 5.0)
+
+
+def test_devtools_requests_bypass_environment_proxies(monkeypatch) -> None:
+    from app.scraping.browser import _devtools_get
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    server = _DevtoolsServer({"Browser": "x"})
+    try:
+        assert _devtools_get(server.port, "/json/version") == {"Browser": "x"}
+    finally:
+        server.close()
+
+
+def _cdp_events(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "event=cdp_connect_failed" in r.getMessage()]
+
+
+def test_first_connect_failure_records_evidence_and_the_retry_succeeds(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    import json
+
+    h = _CdpHarness(monkeypatch, connect_fails=1)
+    fetcher = _unauto(tmp_path, h)
+    fetcher.debug_dir = tmp_path / "debug"
+    with caplog.at_level("WARNING", logger="app.scraping.browser"):
+        ctx = fetcher._context("aruodas")
+    assert fetcher._contexts["aruodas"] is ctx
+    assert len(h.popen_calls) == 2 and h.connected == [WS_URL, WS_URL]
+    assert h.proc.terminated  # the failed attempt's process was stopped before the retry
+    [line] = _cdp_events(caplog)
+    assert "site=aruodas attempt=1 alive=True" in line
+    assert "page data:text/html,<title>Loading the challenge</title>" in line
+    assert "service_worker https://example.com/sw.js" in line
+    assert "error=cdp refused | - <ws preparing> retrieving websocket url" in line
+    folder = tmp_path / "debug" / "aruodas" / "cdp"
+    [report] = folder.glob("*-cdp-connect-?.json")
+    data = json.loads(report.read_text())
+    assert data["port"] == 9333 and data["attempt"] == 1 and data["alive"] is True
+    assert data["browser"] == "Chrome/156.0" and data["targets"] == TARGETS
+    assert "cdp refused" in data["error"] and "/fake/chrome" in data["chromium_args"]
+    assert report.with_suffix(".log").exists()
+
+
+def test_both_connect_attempts_failing_raises_with_the_evidence(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch, connect_fails=2)
+    (tmp_path / "aruodas.chromium.log").write_text("boom: gpu process crashed\n")
+    fetcher = _unauto(tmp_path, h)
+    fetcher.debug_dir = tmp_path / "debug"
+    with pytest.raises(RuntimeError) as info:
+        fetcher._context("aruodas")
+    text = str(info.value)
+    assert text.startswith(
+        "could not attach to Chromium (2 attempts, 30 s limit each) — details debug/aruodas/cdp/"
+    )
+    assert "-cdp-connect-2.json" in text
+    assert "open targets: page data:text/html" in text and "cdp refused" in text
+    assert info.value.__cause__ is not None
+    assert len(h.popen_calls) == 2 and h.connected == [WS_URL, WS_URL]
+    assert h.events.count("terminate") == 2  # no process left running
+    assert "aruodas" not in fetcher._contexts and not fetcher._unautomated
+    assert len(list((tmp_path / "debug" / "aruodas" / "cdp").glob("*-cdp-connect-?.json"))) == 2
+
+
+def test_connect_failure_without_a_writable_debug_dir_still_reports_the_error(
+    tmp_path, monkeypatch
+) -> None:
+    h = _CdpHarness(monkeypatch, connect_fails=2)
+    fetcher = _unauto(tmp_path, h)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    fetcher.debug_dir = blocker  # mkdir below a file fails
+    with pytest.raises(RuntimeError, match=r"2 attempts, 30 s limit each\); open targets") as info:
+        fetcher._context("aruodas")
+    assert "details" not in str(info.value)
+
+
+def test_post_connect_failure_also_triggers_the_retry(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    calls = {"n": 0}
+
+    class Boom(Exception):
+        pass
+
+    real = h.playwright.chromium.connect_over_cdp
+
+    def flaky(url, timeout=None):
+        browser = real(url, timeout=timeout)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            browser.contexts = []  # contexts[0] raises IndexError
+        return browser
+
+    monkeypatch.setattr(h.playwright.chromium, "connect_over_cdp", flaky)
+    _unauto(tmp_path, h)._context("aruodas")
+    assert len(h.popen_calls) == 2
+
+
+def test_prune_handles_cdp_connect_artifacts_with_log_files(tmp_path) -> None:
+    from app.scraping.browser import SNAPSHOT_KEEP, _prune_snapshots
+
+    folder = tmp_path / "aruodas"
+    folder.mkdir()
+    stems = [f"20261204T1428{i:02d}000Z-cdp-connect-1" for i in range(SNAPSHOT_KEEP + 3)]
+    for stem in stems:
+        for suffix in (".json", ".log"):
+            (folder / f"{stem}{suffix}").write_text("x")
+    _prune_snapshots(folder, SNAPSHOT_KEEP)
+    assert sorted({p.name.split(".")[0] for p in folder.iterdir()}) == stems[-SNAPSHOT_KEEP:]
+    assert len(list(folder.iterdir())) == SNAPSHOT_KEEP * 2
 
 
 def test_free_port_returns_a_usable_loopback_port() -> None:
@@ -827,25 +1002,25 @@ def test_persistent_launch_clears_a_stale_lock_first(tmp_path, monkeypatch) -> N
 
 
 def test_fail_fast_message_names_the_lock_and_the_fix() -> None:
-    from app.scraping.browser import _wait_for_debug_port
+    from app.scraping.browser import _wait_for_devtools
 
     class Dead:
         def poll(self):
             return 1
 
     with pytest.raises(RuntimeError, match=r"profile locked by another Chromium.*Singleton\*"):
-        _wait_for_debug_port(Dead(), 9, 1.0, profile=Path("/p/aruodas"))
+        _wait_for_devtools(Dead(), 9, 1.0, profile=Path("/p/aruodas"))
 
 
 def test_early_exit_error_quotes_what_chromium_printed(tmp_path) -> None:
-    from app.scraping.browser import _wait_for_debug_port
+    from app.scraping.browser import _wait_for_devtools
 
     log = tmp_path / "aruodas.chromium.log"
     log.write_text("line one\nERROR: Missing X server or $DISPLAY\n")
     proc = _FakeProc([])
     proc.exited = True
     with pytest.raises(RuntimeError, match=r"Chromium said: .*Missing X server"):
-        _wait_for_debug_port(proc, 1, 60.0, tmp_path / "aruodas", log)
+        _wait_for_devtools(proc, 1, 60.0, tmp_path / "aruodas", log)
 
 
 # ---- settling a page that navigates by itself (PerimeterX reloads, client-side redirects) ------
@@ -1257,3 +1432,100 @@ def test_a_delisted_page_is_logged_but_not_snapshotted(tmp_path, caplog, status)
             _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/gone")
     assert f"status_final={status}" in caplog.text and "outcome=http_error" in caplog.text
     assert not (tmp_path / "debug").exists()
+
+
+def test_first_page_wait_is_called_before_attaching_with_the_launch_mode(
+    tmp_path, monkeypatch
+) -> None:
+    h = _CdpHarness(monkeypatch)
+    _unauto(tmp_path, h)._context("aruodas")
+    assert h.first_page_waits == [("aruodas", None)]
+    _unauto(tmp_path, h).begin_solve("aruodas", "https://example.com/x", None)
+    assert h.first_page_waits[1][1].startswith("data:text/html")
+
+
+def test_a_failing_evidence_step_still_stops_the_process(tmp_path, monkeypatch) -> None:
+    import app.scraping.browser as mod
+
+    h = _CdpHarness(monkeypatch, connect_fails=2)
+
+    def interrupted(port, path, timeout=2.0):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod, "_devtools_get", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _unauto(tmp_path, h)._context("aruodas")
+    assert h.proc.terminated
+    assert len(h.popen_calls) == 1  # no retry after an interrupt
+
+
+# ---- waiting for the first window to commit before attaching ----------------------------------
+
+
+def _first_page_wait(monkeypatch, answers, *, app_url, proc=None, timeout=10.0):
+    import app.scraping.browser as mod
+
+    seq = iter(answers)
+    calls = []
+
+    def fake_get(port, path, timeout=2.0):
+        calls.append(path)
+        answer = next(seq)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(mod, "_devtools_get", fake_get)
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(mod.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    ok = mod._wait_for_first_page(
+        proc or _FakeProc([]), 9, site="aruodas", app_url=app_url, timeout=timeout
+    )
+    return ok, calls
+
+
+def test_first_page_wait_for_the_solve_window_needs_the_placeholder_title(monkeypatch) -> None:
+    import app.scraping.browser as mod
+
+    uncommitted = [{"type": "page", "url": "", "title": ""}]
+    committed = [{"type": "page", "url": "data:...", "title": mod.SOLVE_PLACEHOLDER_TITLE}]
+    ok, calls = _first_page_wait(
+        monkeypatch,
+        [[], uncommitted, ConnectionResetError(), committed],
+        app_url=mod.SOLVE_PLACEHOLDER_PAGE,
+    )
+    assert ok and len(calls) == 4 and set(calls) == {"/json/list"}
+
+
+def test_first_page_wait_for_a_scrape_window_needs_about_blank(monkeypatch) -> None:
+    other = [{"type": "service_worker", "url": "about:blank", "title": ""}]
+    ready = [{"type": "page", "url": "about:blank", "title": ""}]
+    ok, calls = _first_page_wait(monkeypatch, [other, ready], app_url=None)
+    assert ok and len(calls) == 2
+
+
+def test_first_page_wait_expiry_logs_targets_and_returns_false(monkeypatch, caplog) -> None:
+    stuck = [{"type": "page", "url": "", "title": ""}]
+    with caplog.at_level("WARNING", logger="app.scraping.browser"):
+        ok, calls = _first_page_wait(monkeypatch, [stuck] * 1000, app_url=None, timeout=1.0)
+    assert not ok and len(calls) > 2
+    assert "event=first_page_wait_expired site=aruodas targets=page" in caplog.text
+
+
+def test_first_page_wait_stops_when_chromium_exited(monkeypatch) -> None:
+    proc = _FakeProc([])
+    proc.exited = True
+    ok, calls = _first_page_wait(monkeypatch, [], app_url=None, proc=proc)
+    assert not ok and calls == []
+
+
+def test_close_site_stops_only_that_sites_browser(tmp_path, monkeypatch) -> None:
+    h = _CdpHarness(monkeypatch)
+    fetcher = _unauto(tmp_path, h)
+    fetcher._context("aruodas")
+    fetcher.close_site("aruodas")
+    assert h.proc.terminated and "aruodas" not in fetcher._contexts
+    fetcher.close_site("never-opened")  # no error
+    fetcher._context("aruodas")  # reopened on demand
+    assert len(h.popen_calls) == 2

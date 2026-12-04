@@ -309,6 +309,22 @@ passwords: keep them off shared folders. Thumbnails can be skipped from a backup
 re-downloaded. You can also back up only the database and let the profiles be rebuilt (you would
 solve CAPTCHAs again).
 
+### 2.10b Resource limits
+
+`docker-compose.yml` caps the container so a stuck browser cannot take all RAM/CPU of the server.
+A run keeps one Chromium open at a time (a site's browser is closed after its last job).
+
+| Variable (`.env`) | Default | Meaning |
+|---|---|---|
+| `MEM_LIMIT` | `2g` | Memory cap; swap is capped to the same value (no extra swap) |
+| `CPU_LIMIT` | `2.0` | CPU cores in total |
+| `PIDS_LIMIT` | `2048` | Maximum processes + threads (the cgroup counts every thread; Chromium alone runs a few hundred). Too low shows as `Resource temporarily unavailable` or `pthread_create` in `data/browser/<site>.chromium.log`; check `cat /sys/fs/cgroup/pids.current` inside the container |
+
+Raise them in `.env` (for example `MEM_LIMIT=3g`) and run `docker compose up -d`. Too little memory
+shows as Chromium crashing ("Target crashed", "Target closed") or the container restarting with
+`OOMKilled=true` / exit code 137 in `docker inspect mapper-app-1`. The app itself runs one uvicorn
+worker (no `--workers`), so more CPU cores mostly help Chromium.
+
 ### 2.11 Troubleshooting
 
 | Symptom | Cause / fix |
@@ -323,6 +339,7 @@ solve CAPTCHAs again).
 | aruodas fails with `Chromium exited before opening its debugging port` | The browser profile kept a stale Chromium lock (`data/browser/<site>/Singleton*`) from a killed Chromium or a previous container (every rebuild changes the hostname). The app now removes such stale locks before launching (log: `event=stale_profile_lock_removed`). If it still happens, another Chromium really uses the profile; stop it, or delete `data/browser/<site>/Singleton*` by hand. The error quotes Chromium's own last output lines (full log: `data/browser/<site>.chromium.log`). Never run two app instances on the same `data/` folder: the app cannot tell their locks from stale ones. |
 | A source fails or is blocked and you need to see what the browser got | Every fetch logs one line: `docker compose logs app \| grep "event=fetch site=aruodas"` shows the requested and final URL, the status of the first response and of the final document (`status_first`/`status_final`), how many main-frame navigations happened, settle time, HTML size, page title, block reason and `outcome` (`ok`/`blocked`/`http_error`/`not_settled`/`error`). For every blocked or failed page (except routine 404/410 of delisted listings) a snapshot is saved in `DATA_PATH/debug/<site>/<UTC time>-<reason>.html`, with a `.json` sidecar (URLs, statuses, `navigations` count, `navigation_events` with timestamps, user agent, `navigator.webdriver`, exception) and a `.png` screenshot when possible. The error shown in the UI names the snapshot. The newest 20 per site are kept. They contain the site's page only (no cookies or headers), but stay inside `data/`. |
 | `page kept navigating for N s (… navigations: 403 /a -> 200 /b …)` | The page kept reloading or redirecting by itself for the whole settle budget (15 s, 8 reads after the page load), e.g. a challenge page in a reload loop. Earlier versions failed on this with `Page.content: Unable to retrieve content because the page is navigating`; now the app waits for the site's own redirects and judges the final document. If the last document was a 403/429/503 the source counts as blocked, so the CAPTCHA flow can open it. Otherwise, open the named snapshot (`.json` `navigation_events` lists each hop with its time). |
+| CAPTCHA window fails with `could not attach to Chromium (2 attempts, 30 s limit each)` | Chromium started and answered on its DevTools HTTP port, but Playwright's CDP attach hung or failed twice (fresh process each time). Look for `event=cdp_connect_failed` in `docker compose logs app` (one line per attempt: `alive`, the open `targets`, the full Playwright `error`). The same evidence is in `DATA_PATH/debug/<site>/cdp/<UTC time>-cdp-connect-<attempt>.json` (port, attempt, Chromium version, target list from `/json/list`, alive/exit code, full error, Chromium argv) and the matching `.log` (Chromium's own output); the newest 20 are kept (in their own `cdp/` folder, so page snapshots never prune them). The error shown in the UI names that file. |
 | No Discord message | `docker compose logs app | grep notify`. With an empty webhook the log says so (`event=notify_skipped`). A wrong URL is logged as a failed post, without the URL. |
 | Where are the logs? | `docker compose logs app` (stdout), and rotating files in `DATA_PATH/logs/` (5 x 1 MB). `LOG_LEVEL=DEBUG` in `.env` for more. |
 | Map tiles are grey | Your browser cannot reach `tile.openstreetmap.org`. Tiles are fetched by the browser, not the server. |

@@ -13,9 +13,11 @@ import logging
 import os
 import random
 import re
+import shutil
 import socket
 import subprocess
 import time
+import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -405,8 +407,18 @@ _SITE_NAME = re.compile(r"^[a-z0-9_-]+$")
 
 CDP_START_TIMEOUT_S = 15.0
 CDP_STOP_TIMEOUT_S = 10.0
+# Attaching normally takes well under a second; past this the attempt is abandoned and the
+# whole launch retried (CDP_CONNECT_ATTEMPTS attempts in total).
+CDP_CONNECT_TIMEOUT_S = 30.0
+CDP_CONNECT_ATTEMPTS = 2
 APP_PAGE_WAIT_S = 10.0
-SOLVE_PLACEHOLDER_PAGE = "data:text/html,<title>Loading the challenge</title>"
+SOLVE_PLACEHOLDER_TITLE = "Loading the challenge"
+SOLVE_PLACEHOLDER_PAGE = f"data:text/html,<title>{SOLVE_PLACEHOLDER_TITLE}</title>"
+# How long to wait for the first window to commit its document before attaching (see
+# _wait_for_first_page).
+FIRST_PAGE_WAIT_S = 10.0
+FIRST_PAGE_POLL_S = 0.05
+CDP_DEBUG_SUBDIR = "cdp"  # debug/<site>/cdp/: kept apart so page snapshots never prune it
 
 
 def _free_port() -> int:
@@ -482,12 +494,29 @@ def _log_tail(path: Path | None, max_chars: int = 400) -> str:
     return " | ".join(line.strip() for line in text.strip().splitlines()[-5:])[-max_chars:]
 
 
-def _wait_for_debug_port(
+# Chromium's DevTools HTTP endpoint is plain loopback HTTP; an environment proxy must never see it.
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+DEVTOOLS_REQUEST_TIMEOUT_S = 2.0
+DEVTOOLS_POLL_S = 0.2
+
+
+def _devtools_get(port: int, path: str, timeout: float = DEVTOOLS_REQUEST_TIMEOUT_S) -> Any:
+    """GET http://127.0.0.1:<port><path> (a DevTools HTTP endpoint) and parse the JSON answer.
+    Plain HTTP on purpose: it works without CDP, so it also tells us what a wedged browser has."""
+    with _LOOPBACK_OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=timeout) as response:
+        return json.loads(response.read())
+
+
+def _wait_for_devtools(
     proc: Any, port: int, timeout: float, profile: Path | None = None, log: Path | None = None
-) -> None:
-    """Wait until Chromium accepts connections on 127.0.0.1:`port`. Fails fast if the process
-    already exited (e.g. the profile is locked by another Chromium, which takes over the
-    launch), and raises RuntimeError after `timeout` seconds."""
+) -> dict[str, Any]:
+    """Wait until Chromium answers GET /json/version on 127.0.0.1:`port` and return the parsed
+    answer (`webSocketDebuggerUrl`, `Browser`, ...). Fails fast if the process already exited
+    (e.g. the profile is locked by another Chromium, which takes over the launch), and raises
+    RuntimeError after `timeout` seconds.
+
+    An HTTP answer, not a bare TCP connect: connecting to a free ephemeral port can succeed by
+    TCP self-connect on Linux without any server there."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -499,11 +528,138 @@ def _wait_for_debug_port(
                 + (f". Chromium said: {tail}" if tail else "")
             )
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
-            return
-        except OSError:
-            time.sleep(0.2)
+            version = _devtools_get(port, "/json/version")
+            if isinstance(version, dict) and version.get("webSocketDebuggerUrl"):
+                return version
+        except Exception as exc:  # noqa: BLE001 - not listening yet / half-started: keep polling
+            logger.debug("devtools not ready on port %d: %s", port, exc)
+        time.sleep(DEVTOOLS_POLL_S)
     raise RuntimeError(f"browser did not open its debugging port within {timeout}s")
+
+
+def _wait_for_first_page(
+    proc: Any, port: int, *, site: str, app_url: str | None, timeout: float = FIRST_PAGE_WAIT_S
+) -> bool:
+    """Wait until Chromium's first window has COMMITTED its start document, before Playwright
+    attaches. Returns False (after logging `event=first_page_wait_expired`) on expiry; the caller
+    attaches anyway and the connect timeout + retry stay the safety net.
+
+    Why: if Playwright attaches while the --app window is still committing its first navigation,
+    Page.getFrameTree reports the main frame with url "" and the Page.frameNavigated of that
+    commit is never delivered, so Playwright's page initialisation waits forever (seen in 3 of
+    80 container launches with connect_over_cdp hanging; none of the successful attachments
+    had an empty url). Committed = the solve window shows the placeholder's title, a normal
+    scrape window is a page at about:blank. Plain HTTP (/json/list), so no CDP is involved."""
+    deadline = time.monotonic() + timeout
+    targets: Any = None
+    while True:
+        if proc.poll() is not None:
+            return False  # the exit is reported by the connect step with the log tail
+        try:
+            targets = _devtools_get(port, "/json/list")
+        except Exception as exc:  # noqa: BLE001 - keep polling until the deadline
+            logger.debug("devtools target list failed: %s", exc)
+        else:
+            for target in targets if isinstance(targets, list) else []:
+                if not isinstance(target, dict) or target.get("type") != "page":
+                    continue
+                if app_url:
+                    committed = target.get("title") == SOLVE_PLACEHOLDER_TITLE
+                else:
+                    committed = target.get("url") == "about:blank"
+                if committed:
+                    return True
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(FIRST_PAGE_POLL_S)
+    logger.warning(
+        "event=first_page_wait_expired site=%s targets=%s", site, _summarise_targets(targets)
+    )
+    return False
+
+
+def _one_line(text: str, max_chars: int) -> str:
+    """All non-empty lines of `text` joined with " | ", capped (for log lines and UI errors)."""
+    return " | ".join(line.strip() for line in text.splitlines() if line.strip())[:max_chars]
+
+
+def _summarise_targets(targets: Any) -> str:
+    """`type url title` per open target of /json/list, shortened; "none" when empty."""
+    if not isinstance(targets, list):
+        return "unavailable"
+    entries = [
+        f"{t.get('type', '?')} {str(t.get('url', ''))[:60]} {str(t.get('title', ''))[:40]}".strip()
+        for t in targets
+        if isinstance(t, dict)
+    ]
+    return "; ".join(entries) or "none"
+
+
+def _record_cdp_failure(
+    *,
+    site: str,
+    attempt: int,
+    port: int,
+    proc: Any,
+    version: dict[str, Any],
+    args: list[str],
+    log: Path,
+    debug_dir: Path | None,
+    error: BaseException,
+) -> tuple[str, str]:
+    """Gather evidence about a failed CDP attach WITHOUT using CDP (the attach is what hung):
+    the open targets over plain HTTP, whether Chromium is alive, its log. Writes one
+    `event=cdp_connect_failed` log line and, if `debug_dir` is set, <debug_dir>/<site>/cdp/
+    <UTC stamp>-cdp-connect-<attempt>.json + .log. Best effort, never raises.
+    Returns (targets summary, artifact path relative to the data dir or "")."""
+    try:
+        targets_raw: Any = _devtools_get(port, "/json/list")
+    except Exception as exc:  # noqa: BLE001 - a wedged browser may not answer either
+        targets_raw = None
+        logger.debug("devtools target list failed: %s", exc)
+    targets = _summarise_targets(targets_raw)
+    exit_code = proc.poll()
+    alive = exit_code is None
+    message = _one_line(str(error) or type(error).__name__, 2000)
+    logger.warning(
+        "event=cdp_connect_failed site=%s attempt=%d alive=%s targets=%s error=%s",
+        site,
+        attempt,
+        alive,
+        targets,
+        message,
+    )
+    artifact = ""
+    if debug_dir is not None:
+        try:
+            folder = debug_dir / site / CDP_DEBUG_SUBDIR
+            folder.mkdir(parents=True, exist_ok=True)
+            # The attempt number keeps the two attempts of one launch apart even when they fall
+            # into the same millisecond.
+            stem = f"{_utc_stamp()}-cdp-connect-{attempt}"
+            report = {
+                "port": port,
+                "attempt": attempt,
+                "browser": version.get("Browser"),
+                "targets": targets_raw if isinstance(targets_raw, list) else None,
+                "alive": alive,
+                "exit_code": exit_code,
+                "error": message,
+                "error_type": type(error).__name__,
+                "chromium_args": args,
+            }
+            (folder / f"{stem}.json").write_text(
+                json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            try:
+                shutil.copyfile(log, folder / f"{stem}.log")
+            except OSError:
+                logger.debug("no chromium log to copy", exc_info=True)
+            _prune_snapshots(folder, SNAPSHOT_KEEP)
+            artifact = f"{debug_dir.name}/{site}/{CDP_DEBUG_SUBDIR}/{stem}.json"
+        except Exception:  # noqa: BLE001 - evidence must never mask the real error
+            logger.warning("event=cdp_debug_artifact_failed site=%s", site, exc_info=True)
+    return targets, artifact
 
 
 def _stop_unautomated(proc: Any, browser: Any) -> None:
@@ -537,62 +693,109 @@ def _stop_unautomated(proc: Any, browser: Any) -> None:
 
 
 def _launch_unautomated(
-    playwright: Any, profile: Path, *, display: str | None, app_url: str | None
+    playwright: Any,
+    profile: Path,
+    *,
+    display: str | None,
+    app_url: str | None,
+    debug_dir: Path | None = None,
 ) -> tuple[Any, Any, Any]:
     """Start the Playwright Chromium as a PLAIN process (no --enable-automation & co, so
     navigator.webdriver is false) and attach over CDP. Returns (process, browser, context).
-    The debugging port listens on 127.0.0.1 only. No process is left behind on any error."""
-    # We pick the port ourselves. NOT --remote-debugging-port=0: that makes Chromium set
-    # navigator.webdriver = true (verified 2026-12-04 on Chromium 156), an explicit number does not.
-    # (Chromium writes no DevToolsActivePort file for an explicit port, so we probe the socket.)
-    port = _free_port()
-    args = [
-        playwright.chromium.executable_path,
-        f"--user-data-dir={profile}",
-        f"--remote-debugging-port={port}",
-        "--remote-debugging-address=127.0.0.1",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--lang=lt-LT",
-        *WINDOW_ARGS,
-    ]
-    if os.environ.get("IN_CONTAINER") == "1":  # same reasoning as chromium_sandbox below
-        args.append("--no-sandbox")
-    if app_url:
-        args.append(f"--app={app_url}")
-    else:
-        # A real start URL would leave contexts[0].pages empty right after connecting.
-        args.append("about:blank")
-    _clear_stale_profile_lock(profile)
-    log = _chromium_log_path(profile)
-    with log.open("wb") as log_file:  # the child keeps its own copy of the file handle
-        proc = subprocess.Popen(  # noqa: S603 - fixed argv from our own Chromium binary
-            args,
-            env=browser_env(display),
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-        )
-    browser = None
-    try:
-        _wait_for_debug_port(proc, port, CDP_START_TIMEOUT_S, profile, log)
-        browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
-        ctx = browser.contexts[0]
-        if app_url and not ctx.pages:
-            # The app window may attach a moment after connecting. Wait for Playwright's "page"
-            # event: a plain sleep would never see it (the sync API only processes events
-            # inside its own calls).
+    The debugging port listens on 127.0.0.1 only. No process is left behind on any error.
+
+    If the attach fails (observed in production: connect_over_cdp hanging until Playwright's
+    180 s default although /json/version answered) the evidence is recorded (see
+    _record_cdp_failure), the process is stopped and the whole launch is retried once."""
+    last_error: BaseException | None = None
+    last_targets = ""
+    last_artifact = ""
+    last_log = ""
+    for attempt in range(1, CDP_CONNECT_ATTEMPTS + 1):
+        # We pick the port ourselves. NOT --remote-debugging-port=0: that makes Chromium set
+        # navigator.webdriver = true (verified 2026-12-04 on Chromium 156), an explicit number
+        # does not. (Chromium writes no DevToolsActivePort file for an explicit port.)
+        port = _free_port()
+        args = [
+            playwright.chromium.executable_path,
+            f"--user-data-dir={profile}",
+            f"--remote-debugging-port={port}",
+            "--remote-debugging-address=127.0.0.1",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--lang=lt-LT",
+            *WINDOW_ARGS,
+        ]
+        if os.environ.get("IN_CONTAINER") == "1":  # same reasoning as chromium_sandbox below
+            args.append("--no-sandbox")
+        if app_url:
+            args.append(f"--app={app_url}")
+        else:
+            # A real start URL would leave contexts[0].pages empty right after connecting.
+            args.append("about:blank")
+        _clear_stale_profile_lock(profile)
+        log = _chromium_log_path(profile)
+        with log.open("wb") as log_file:  # the child keeps its own copy of the file handle
+            proc = subprocess.Popen(  # noqa: S603 - fixed argv from our own Chromium binary
+                args,
+                env=browser_env(display),
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
+        browser = None
+        version: dict[str, Any] = {}
+        try:
+            version = _wait_for_devtools(proc, port, CDP_START_TIMEOUT_S, profile, log)
+            _wait_for_first_page(proc, port, site=profile.name, app_url=app_url)
+            # The websocket URL from /json/version, and an explicit timeout instead of
+            # Playwright's 180 s default.
+            browser = playwright.chromium.connect_over_cdp(
+                version["webSocketDebuggerUrl"], timeout=CDP_CONNECT_TIMEOUT_S * 1000
+            )
+            ctx = browser.contexts[0]
+            if app_url and not ctx.pages:
+                # The app window may attach a moment after connecting. Wait for Playwright's
+                # "page" event: a plain sleep would never see it (the sync API only processes
+                # events inside its own calls).
+                try:
+                    ctx.wait_for_event("page", timeout=APP_PAGE_WAIT_S * 1000)
+                except Exception:  # noqa: BLE001 - begin_solve falls back to new_page
+                    logger.debug("no app page event", exc_info=True)
+                if not ctx.pages:
+                    logger.warning("event=solve_app_page_missing site=%s", profile.name)
+            ctx.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
+            return proc, browser, ctx
+        except Exception as exc:
+            if not version:  # Chromium never came up: retrying would not tell us more
+                _stop_unautomated(proc, browser)
+                raise
             try:
-                ctx.wait_for_event("page", timeout=APP_PAGE_WAIT_S * 1000)
-            except Exception:  # noqa: BLE001 - begin_solve falls back to new_page
-                logger.debug("no app page event", exc_info=True)
-            if not ctx.pages:
-                logger.warning("event=solve_app_page_missing site=%s", profile.name)
-        ctx.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
-    except BaseException:
-        _stop_unautomated(proc, browser)
-        raise
-    return proc, browser, ctx
+                last_targets, last_artifact = _record_cdp_failure(
+                    site=profile.name,
+                    attempt=attempt,
+                    port=port,
+                    proc=proc,
+                    version=version,
+                    args=args,
+                    log=log,
+                    debug_dir=debug_dir,
+                    error=exc,
+                )
+                last_error = exc
+                last_log = _log_tail(log)
+            finally:
+                _stop_unautomated(proc, browser)  # even if collecting evidence is interrupted
+        except BaseException:
+            _stop_unautomated(proc, browser)
+            raise
+    details = f" — details {last_artifact}" if last_artifact else ""
+    # Key facts first: the runner cuts this text for the UI.
+    raise RuntimeError(
+        f"could not attach to Chromium ({CDP_CONNECT_ATTEMPTS} attempts, "
+        f"{CDP_CONNECT_TIMEOUT_S:g} s limit each){details}; open targets: {last_targets[:200]}; "
+        f"Chromium log: {last_log or 'empty'}; last error: {_one_line(str(last_error), 300)}"
+    ) from last_error
 
 
 class BrowserFetcher:
@@ -679,6 +882,7 @@ class BrowserFetcher:
                 profile,
                 display=display,
                 app_url=SOLVE_PLACEHOLDER_PAGE if app_url else None,
+                debug_dir=self.debug_dir,
             )
             self._unautomated[site] = (proc, browser)
             self._contexts[site] = ctx
@@ -942,6 +1146,12 @@ class BrowserFetcher:
         self._headed.discard(site)
         self._display = None
         self._solve_url = None
+
+    def close_site(self, site: str) -> None:
+        """Close one site's browser (context or Chromium process) once its jobs are done, so a
+        run never holds more than one Chromium at a time. Reopened on demand by the next fetch.
+        The private scrape Xvfb stays up until close()."""
+        self._close_context(site)
 
     def _close_context(self, site: str) -> None:
         ctx = self._contexts.pop(site, None)
