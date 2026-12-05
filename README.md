@@ -118,7 +118,14 @@ uv run pytest
   database untouched (they are never marked removed because it was not scraped).
 - Every region starts with a rough draft of its built-up area (`seed/regions/<key>.geojson`; for
   Neringa an elongated strip along the Curonian Spit). Refine it with **Edit area**: areas, their
-  history and Revert are per region.
+  history and Revert are per region. **Reset to default** saves the region's built-in polygon as a
+  new version (the old one stays in History): installs created before a seed changed keep their
+  saved polygon until you press it.
+- **Kaunas and Vilnius include their district** (Kauno r. sav., Vilniaus r. sav.): the draft area
+  covers city + district, the sources that can search the district do so after the city (about
+  double the page loads for these two regions; see `SCRAPE_MAX_PAGES_<REGION>`), and an address
+  like "Garliava, Kauno r." belongs to Kaunas. The first run after the upgrade can announce many
+  district listings as new.
 - Discord messages from all active regions are tagged with the region name, for example
   `[Kaunas] 2 rooms, Žaliakalnis`.
 - Each listing carries a `region`, set from the search that found it. `ntpulsas.lt` has no city
@@ -135,21 +142,22 @@ uv run pytest
 - API: `GET /api/regions`, `GET|PUT /api/regions/selected` (`{"region": "kaunas"}`),
   `PUT /api/regions/{key}/active` (`{"active": true}`, 409 for the last active region), a
   `region` query parameter on `/api/area*`, `/api/listings`, `/api/runs/latest` and
-  `POST /api/runs?regions=kaunas,palanga&sources=domoplius` (scrape the chosen regions, active or not, and sources; both optional), `POST /api/runs/stop` (stop the running scrape after its current page; 409 if none).
+  `POST /api/runs?regions=kaunas,palanga&sources=domoplius` (scrape the chosen regions, active or not, and sources; both optional), `POST /api/runs/stop` (stop the running scrape after its current page; 409 if none),
+  `POST /api/area/reset?region=kaunas` (save the region's built-in polygon as a new version).
 
 ## Sources
 
 | Site | Status | Notes |
 |---|---|---|
-| domoplius.lt | working | all regions (city path slugs) |
+| domoplius.lt | working | all regions (city path slugs); no district pages (the site only has towns) |
 | pajuriobustai.lt | working | Palanga only; address from the detail page; no coordinates exist (geocoded) |
 | kurortont.lt | working | Palanga only; sold cards skipped; geocoded |
-| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown) |
+| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown); no district pages (slug unverified) |
 | ntpulsas.lt | working | whole catalogue crawled once per run; region from the address/coordinates (Palanga, Klaipėda, Neringa) |
-| rinka.lt | working | the site's own city filter (ids per region); geocoded |
-| kampas.lt | working | coordinates from the detail page; locative path slugs per region |
-| aruodas.lt | manual solve expected | PerimeterX blocks headless access; parser built from captured pages, real-challenge solve still to be verified by the owner |
-| skelbiu.lt | manual solve expected | Cloudflare challenge; same status as aruodas.lt |
+| rinka.lt | working | the site's own city filter (ids per region, plus Kauno r. / Vilniaus r.); geocoded |
+| kampas.lt | working | coordinates from the detail page; locative path slugs per region (+ `-kauno-rajone`, `-vilniaus-rajone`) |
+| aruodas.lt | manual solve expected | PerimeterX blocks headless access; parser built from captured pages, real-challenge solve still to be verified by the owner; Kaunas/Vilnius also `kauno-rajone`/`vilniaus-rajone` |
+| skelbiu.lt | manual solve expected | Cloudflare challenge; same status as aruodas.lt; Kaunas/Vilnius also district ids 63/466 |
 
 "Working" means fixture tests plus a live smoke test passed during development. Respect each site's
 terms of use: this is a personal-use tool and deliberately rate limited. It never uses CAPTCHA

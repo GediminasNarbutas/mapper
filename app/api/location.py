@@ -80,6 +80,11 @@ def geocode_preview(request: Request, body: GeocodeBody) -> dict[str, Any]:
         if region_of_text(query) is None:
             query = f"{query}, {REGIONS[region].town}"
         point = geocode.lookup(conn, query, region)
+        district = REGIONS[region].district_town
+        if point is None and district and query != body.address:
+            # The city query missed and the text named no place: the street may be in the
+            # district (Kauno r.). One more lookup, through the same 1 req/s throttle.
+            point = geocode.lookup(conn, f"{body.address}, {district}", region)
         if point is None:
             raise HTTPException(status_code=404, detail="Address not found")
         ensure_area(conn, region)

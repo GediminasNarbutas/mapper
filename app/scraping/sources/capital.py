@@ -18,7 +18,10 @@ filter remains the final gate. The "sodybos-/-vasarnamiai" category is empty for
 not requested. Pagination: `?page=N`, 20 per page, announced by `<a rel="next">`; at the time of
 writing 69 apartments (4 pages), 49 houses (3), 37 plots (2), 1 cottage. About 10 page loads.
 Other regions swap the <municipality>/<city> part (`CITY_PATHS`); see the comment there for what
-was verified live. We never use the `per_page` option the page offers (a facet-like
+was verified live. Districts: the live Kaunas page (2026-12-05) offers "Kauno r. sav." (id 63) and
+"Vilniaus r. sav." (id 462) only as a query filter (`locations_1[]=`); the path slug of a district
+(the `kauno-r-sav/...` guess) was not seen on the site, so no district URL is generated.
+We never use the `per_page` option the page offers (a facet-like
 query parameter).
 
 Data: server-rendered HTML cards (`a.realty-item#item-<id>`); no JSON-LD. A card has the place

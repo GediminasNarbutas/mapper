@@ -3,6 +3,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app.core.regions import default_polygon
 from app.main import create_app
 from app.settings import Settings
 
@@ -138,3 +139,53 @@ def test_concurrent_saves_leave_exactly_one_default(
         assert set(pool.map(save, range(16))) == {200}
     history = client.get("/api/area/history", auth=auth).json()
     assert sum(1 for h in history if h["is_default"]) == 1
+
+
+# ---- "Reset area to default": the region's bundled polygon becomes a new version ----------------
+
+
+def test_reset_replaces_an_edited_area_with_the_seed_as_a_new_version(
+    client: TestClient, auth: tuple[str, str]
+) -> None:
+    client.put("/api/area", json=EDITED, auth=auth, headers=SAME_ORIGIN)
+    response = client.post("/api/area/reset", auth=auth, headers=SAME_ORIGIN)
+    assert response.status_code == 200
+    assert response.json()["geojson"] == SEED
+    assert client.get("/api/area", auth=auth).json()["geojson"] == SEED
+    history = client.get("/api/area/history", auth=auth).json()
+    assert len(history) == 3  # seed, edit, reset: history is never rewritten
+    assert [h["is_default"] for h in history] == [True, False, False]
+
+
+def test_reset_is_per_region_and_leaves_other_regions_alone(
+    client: TestClient, auth: tuple[str, str]
+) -> None:
+    client.put("/api/area?region=kaunas", json=EDITED, auth=auth, headers=SAME_ORIGIN)
+    client.put("/api/area?region=vilnius", json=EDITED, auth=auth, headers=SAME_ORIGIN)
+    reset = client.post("/api/area/reset?region=kaunas", auth=auth, headers=SAME_ORIGIN)
+    assert reset.status_code == 200
+    kaunas = default_polygon("kaunas")
+    assert reset.json()["geojson"] == kaunas
+    assert len(kaunas["coordinates"][0]) - 1 <= 60  # the district-sized seed, not the old city one
+    assert client.get("/api/area?region=vilnius", auth=auth).json()["geojson"] == EDITED
+    assert len(client.get("/api/area/history?region=kaunas", auth=auth).json()) == 3
+
+
+def test_reset_of_a_region_never_opened_keeps_the_seed_as_version_one(
+    client: TestClient, auth: tuple[str, str]
+) -> None:
+    client.post("/api/area/reset?region=siauliai", auth=auth, headers=SAME_ORIGIN)
+    history = client.get("/api/area/history?region=siauliai", auth=auth).json()
+    assert len(history) == 2 and history[0]["is_default"] and not history[1]["is_default"]
+
+
+def test_reset_needs_auth_same_origin_and_a_known_region(
+    client: TestClient, auth: tuple[str, str]
+) -> None:
+    assert client.post("/api/area/reset").status_code == 401
+    assert client.post("/api/area/reset", auth=auth).status_code == 403  # no Origin header
+    evil = {"Origin": "http://evil.example"}
+    assert client.post("/api/area/reset", auth=auth, headers=evil).status_code == 403
+    unknown = client.post("/api/area/reset?region=mars", auth=auth, headers=SAME_ORIGIN)
+    assert unknown.status_code == 422
+    assert len(client.get("/api/area/history", auth=auth).json()) == 1  # nothing was saved

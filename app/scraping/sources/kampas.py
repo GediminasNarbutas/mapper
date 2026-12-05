@@ -12,6 +12,12 @@ Other regions use their locative slug (`CITY_SLUGS`): kaune, vilniuje, klaipedoj
 panevezyje, neringoje. The slugs were read from the links on a live Kaunas page (2026-11-10); the
 Kaunas apartments page itself was loaded and parsed. House/land pages of the other cities are
 derived from the same pattern.
+Kaunas and Vilnius also include their district municipality (`DISTRICT_SLUGS`): the apartments
+links `/butai-kauno-rajone` and `/butai-vilniaus-rajone` were read from the live Kaunas page
+(2026-12-05). Only apartments are requested for districts: the house and land pages
+(`/namai-kauno-rajone`, `/sklypai-kauno-rajone`, ...) were NOT seen on the site and await
+confirmation (add them to `DISTRICT_PREFIXES` once a live check shows the links). City pages
+come first, then the district's; district cards get "Kauno r." / "Vilniaus r." as address town.
 `/sodybos-palangoje` (homesteads) exists but was empty at the time of writing and is not requested.
 "Palangoje" covers Palanga, Šventoji, Monciškės, Kunigiškės and Vanagupė (the card says which).
 Pagination: `?page=N`, 18 ads per page; the "next" button stays on the last page but is `disabled`
@@ -69,6 +75,17 @@ SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
     for region, slug in CITY_SLUGS.items()
     for kind, prefixes in CATEGORY_PREFIXES.items()
 }
+# District municipalities (Kauno r. sav., Vilniaus r. sav.): the same paths with the district's
+# slug. Apartments only until the house/land district pages are confirmed (see module docstring).
+DISTRICT_SLUGS: dict[str, str] = {"kaunas": "kauno-rajone", "vilnius": "vilniaus-rajone"}
+DISTRICT_PREFIXES: dict[ListingType, tuple[str, ...]] = {
+    "apartment": ("/butai-",),
+}
+DISTRICT_SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
+    (region, kind): tuple(prefix + slug for prefix in prefixes)
+    for region, slug in DISTRICT_SLUGS.items()
+    for kind, prefixes in DISTRICT_PREFIXES.items()
+}
 
 _ID = re.compile(r"^listing-card-(\d+)$")
 _NUMBER = r"(\d+(?:\.\d+)?)"
@@ -80,12 +97,15 @@ _NUXT_PARAMS = re.compile(r"window\.__NUXT__=\(function\(([^)]*)\)\{")
 _COORDS = re.compile(r"coordinates:\{lng:([^,}]+),lat:([^,}]+)\}")
 
 
-def _kind_of(page_url: str) -> tuple[ListingType, str]:
-    """(type, region key) of one of our own category URLs."""
+def _kind_of(page_url: str) -> tuple[ListingType, str, bool]:
+    """(type, region key, is it a district page) of one of our own category URLs."""
     path = urlsplit(page_url).path.rstrip("/")
     for (region, kind), paths in SEARCH_PATHS.items():
         if path in paths:
-            return kind, region
+            return kind, region, False
+    for (region, kind), paths in DISTRICT_SEARCH_PATHS.items():
+        if path in paths:
+            return kind, region, True
     raise ValueError(f"not a kampas.lt category url: {page_url[:200]}")
 
 
@@ -253,15 +273,20 @@ class Kampas:
     def search_urls(
         self, types: tuple[ListingType, ...], region: str | None = "palanga"
     ) -> list[str]:
-        return [BASE + path for t in types for path in SEARCH_PATHS.get((region or "", t), ())]
+        return [
+            BASE + path
+            for table in (SEARCH_PATHS, DISTRICT_SEARCH_PATHS)  # the city first, then the district
+            for t in types
+            for path in table.get((region or "", t), ())
+        ]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
         main = soup.select_one(".k-classifieds-list-main")
         if main is None:
             raise ValueError("kampas.lt page has no results list (markup changed)")
-        kind, region = _kind_of(page_url)
-        town = REGIONS[region].town
+        kind, region, is_district = _kind_of(page_url)
+        town = (REGIONS[region].district_town if is_district else None) or REGIONS[region].town
         listings: dict[str, RawListing] = {}
         cards = main.select(':scope > [data-testid^="listing-card-"]')
         for card in cards:

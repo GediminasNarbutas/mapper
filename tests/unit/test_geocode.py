@@ -259,3 +259,56 @@ def test_lookup_survives_a_network_failure(conn, no_wait) -> None:
     down = Nominatim([httpx.ConnectError("down")])
     assert lookup(conn, "A g., Palanga", "palanga", api_client(down)) is None
     assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0
+
+
+# ---- districts (Kauno r. / Vilniaus r.) --------------------------------------------------------
+
+KAUNAS_CENTRE = (54.8985, 23.9036)
+GARLIAVA = (54.82, 23.87)  # inside the district part of the Kaunas seed
+JONAVA = (55.08, 24.28)  # inside the geocode box margin, outside the seed ring
+
+
+def test_district_text_never_falls_back_to_the_city_centre() -> None:
+    assert settlement_centroid("Dvaro g., Garliava, Kauno r.", None) is None
+    assert settlement_centroid("Nemenčinė, Vilniaus r.", "Namas") is None
+    assert settlement_centroid("Kaunas", None) == KAUNAS_CENTRE  # the city itself still works
+    assert settlement_centroid("Klaipėdos r.", None) is None  # as before
+    # A known settlement named beside the district still wins.
+    assert settlement_centroid("Šventoji, Kauno r.", None) == (56.0262, 21.0889)
+
+
+def test_district_listing_without_a_geocode_hit_is_not_placed_in_the_city(conn) -> None:
+    g = geocoder(conn, Nominatim([[]]))
+    raw = listing(address="Dvaro g., Garliava, Kauno r.", title="Garliava", region="kaunas")
+    assert g.resolve(raw) is None  # stored without a position, never shown as a city listing
+
+
+def test_every_sources_district_address_form_stays_out_of_the_city(conn) -> None:
+    forms = [
+        "Dvaro g., Garliava, Kauno r.",  # aruodas, kampas, skelbiu, domoplius-style
+        "Garliava, Kauno r.",  # rinka
+        "Kauno r.",
+    ]
+    for address in forms:
+        g = geocoder(conn, Nominatim([[]]))
+        assert g.resolve(listing(address=address, title="Namas", region="kaunas")) is None, address
+
+
+def test_district_hit_must_lie_inside_the_seed_not_just_the_box(conn) -> None:
+    far = [{"lat": str(JONAVA[0]), "lon": str(JONAVA[1])}]
+    g = geocoder(conn, Nominatim([far]))
+    raw = listing(address="Dvaro g., Jonava, Kauno r.", title="Namas", region="kaunas")
+    assert g.resolve(raw) is None  # in the box, outside the ring: a miss
+    near = [{"lat": str(GARLIAVA[0]), "lon": str(GARLIAVA[1])}]
+    g = geocoder(conn, Nominatim([near]))
+    result = g.resolve(
+        listing(address="Dvaro g., Garliava, Kauno r.", title="Namas", region="kaunas")
+    )
+    assert result == (*GARLIAVA, "geocoded")
+
+
+def test_city_addresses_keep_the_box_rule_only(conn) -> None:
+    far = [{"lat": str(JONAVA[0]), "lon": str(JONAVA[1])}]
+    g = geocoder(conn, Nominatim([far]))
+    result = g.resolve(listing(address="Dvaro g., Kaunas", region="kaunas"))
+    assert result == (*JONAVA, "geocoded")

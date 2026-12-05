@@ -517,3 +517,26 @@ def test_update_listing_does_not_clobber_a_point_saved_after_the_runners_read(
     repo.update_listing(db, ids["solo"], values, None, was_manual=False)
     r = row(db, ids["solo"])
     assert (r["lat"], r["lon"]) == MOVED and r["in_polygon"] == 1
+
+
+def test_geocode_preview_retries_once_with_the_district_town(client, auth, nominatim) -> None:
+    nominatim.answers["Dvaro g. 5, Kauno r."] = (54.82, 23.87)
+    body = preview(client, auth, "Dvaro g. 5", region="kaunas").json()
+    assert (body["lat"], body["lon"]) == (54.82, 23.87)
+    assert [q for q, _ in nominatim.calls] == ["Dvaro g. 5, Kaunas", "Dvaro g. 5, Kauno r."]
+
+
+def test_geocode_preview_does_not_retry_when_the_town_query_hits(client, auth, nominatim) -> None:
+    nominatim.answers["Dvaro g. 5, Kaunas"] = (54.9, 23.9)
+    preview(client, auth, "Dvaro g. 5", region="kaunas")
+    assert [q for q, _ in nominatim.calls] == ["Dvaro g. 5, Kaunas"]
+
+
+def test_geocode_preview_has_no_retry_without_a_district(client, auth, nominatim) -> None:
+    assert preview(client, auth, "Dvaro g. 5", region="klaipeda").status_code == 404
+    assert [q for q, _ in nominatim.calls] == ["Dvaro g. 5, Klaipėda"]
+    nominatim.calls.clear()  # text that names a town itself is never re-asked either
+    assert (
+        preview(client, auth, "Dvaro g. 5, Garliava, Kauno r.", region="kaunas").status_code == 404
+    )
+    assert len(nominatim.calls) == 1

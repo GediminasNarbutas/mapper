@@ -30,6 +30,17 @@
 - A listing's region is the region whose search found it; for region-agnostic crawls the places in
   its address decide, else the nearest region centre within 25 km, else NULL (stored, never
   shown). `in_polygon` is judged against that region's own current polygon.
+- Kaunas and Vilnius include their district municipality (Kauno r. sav., Vilniaus r. sav.):
+  `Region.district_town` ("Kauno r.") is the address town of district cards, `region_of_text`
+  accepts "<name> r./raj./rajonas" for these two only (Klaipėda etc. still skip "Klaipėdos r."),
+  and the seed polygons cover city + district. `Source.search_urls` returns the city URLs first,
+  then the district's. District URLs (verified 2026-12-05 from the sites' own links/markup, one
+  load per site): aruodas `kauno-rajone`/`vilniaus-rajone` (owner-confirmed), skelbiu
+  `cities=63`/`466` (owner-supplied), kampas `-kauno-rajone`/`-vilniaus-rajone`, rinka
+  `cities[]=22`/`3`. domoplius (no district landing page, only towns) and capital (path slug
+  unknown; only a query filter exists) have NO district URLs: do not guess them. A district
+  with no ads of a type is a normal empty search (`NoResults`). No city-versus-district dedupe
+  veto: border suburbs are listed inconsistently.
 - Dedupe groups only listings of the same region. Discord messages carry a `[Region]` tag.
 
 ## Anti-bot handling — "polite + manual solve"

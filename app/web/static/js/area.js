@@ -1,4 +1,5 @@
-// The editable search-area polygon: load, draw, edit (Leaflet-Geoman), save, cancel, history.
+// The editable search-area polygon: load, draw, edit (Leaflet-Geoman), save, cancel, history,
+// reset to the region's built-in default.
 (function () {
   const map = window.mapperMap;
   const el = {
@@ -7,6 +8,7 @@
     save: document.getElementById("btn-save"),
     cancel: document.getElementById("btn-cancel"),
     revert: document.getElementById("btn-revert"),
+    reset: document.getElementById("btn-area-reset"),
     history: document.getElementById("history"),
     help: document.getElementById("help"),
     status: document.getElementById("status"),
@@ -81,6 +83,7 @@
     el.cancel.hidden = !on;
     el.help.hidden = !on;
     el.revert.disabled = on;
+    el.reset.disabled = on;
     el.history.disabled = on;
     document.dispatchEvent(new CustomEvent("mapper:editing", { detail: { on: on } }));
     map.pm.disableDraw();
@@ -178,6 +181,20 @@
       await loadHistory();
       listingsChanged();
       say("Version #" + id + " restored and saved as #" + saved.id + ".", "ok");
+    } catch (e) {
+      say(e.message, "error");
+    }
+  });
+
+  // The built-in polygon of a region can change between releases (Kaunas and Vilnius now include
+  // their district); this saves it as a new version. Nothing is lost: History keeps the old one.
+  el.reset.addEventListener("click", async () => {
+    try {
+      const saved = await api("POST", "/api/area/reset" + regionQuery());
+      showPolygon(saved.geojson, true);
+      await loadHistory();
+      listingsChanged();
+      say("Area reset to the default, saved as #" + saved.id + ". Earlier versions are in History.", "ok");
     } catch (e) {
       say(e.message, "error");
     }

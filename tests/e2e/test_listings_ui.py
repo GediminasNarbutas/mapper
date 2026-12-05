@@ -346,7 +346,11 @@ def test_version_is_in_the_top_bar(page: Page, server: str) -> None:
     expect(label).to_have_attribute("title", re.compile("^commit .*built "))
     # Right side, before "Mark all seen" in reading order (the toolbar may wrap to a second row).
     mine, seen = label.bounding_box(), page.locator("#btn-seen").bounding_box()
-    assert (mine["y"], mine["x"]) < (seen["y"], seen["x"])
+    # Compare vertical CENTRES: a short label and a tall button on one row differ by a few px.
+    mine_mid = mine["y"] + mine["height"] / 2
+    seen_mid = seen["y"] + seen["height"] / 2
+    same_row = abs(mine_mid - seen_mid) < 12
+    assert mine["x"] < seen["x"] if same_row else mine_mid < seen_mid
     assert page.locator("#run-panel #build-version").count() == 0
 
 

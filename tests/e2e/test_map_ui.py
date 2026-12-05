@@ -76,3 +76,31 @@ def test_osm_tiles_use_single_host_and_send_only_the_origin_as_referer(
     assert referers, "no tile was requested from https://tile.openstreetmap.org/"
     assert all(r == server + "/" for r in referers), referers
     assert not page.problems  # type: ignore[attr-defined]  (no CSP violations)
+
+
+def test_reset_to_default_restores_the_seed_as_a_new_version(page: Page, server: str) -> None:
+    page.goto(server + "/")
+    expect(page.locator("path.leaflet-interactive")).to_have_count(1)
+    original = area_coordinates(page, server)
+
+    page.click("#btn-edit")
+    vertices = page.locator(".leaflet-marker-icon.marker-icon:not(.marker-icon-middle)")
+    box = vertices.first.bounding_box()
+    assert box is not None
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 30, y + 30, steps=10)
+    page.mouse.up()
+    page.click("#btn-save")
+    expect(page.locator("#status")).to_contain_text("Saved as version")
+    assert area_coordinates(page, server) != original
+
+    page.click("#btn-area-reset")
+    expect(page.locator("#status")).to_contain_text("reset to the default")
+    assert area_coordinates(page, server) == original
+    expect(page.locator("#history option")).to_have_count(3)  # seed, edit, reset
+    expect(page.locator("path.leaflet-interactive")).to_have_count(1)
+    page.click("#btn-edit")  # no reset while editing: unsaved changes would be lost silently
+    expect(page.locator("#btn-area-reset")).to_be_disabled()
+    assert page.problems == []  # type: ignore[attr-defined]

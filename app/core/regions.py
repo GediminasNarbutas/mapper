@@ -3,7 +3,8 @@
 A region is a main city area (Palanga municipality, Neringa, Vilnius, ...). Each has its own
 search polygon history, listings and (when active) daily scrape. This module holds the constants
 plus the helpers that decide which region a listing belongs to: by the places an address names,
-else by the nearest region centre.
+else by the nearest region centre. Kaunas and Vilnius also own their district municipality
+("Garliava, Kauno r." is Kaunas): `Region.district_town` and the seed polygons cover it.
 """
 
 import json
@@ -31,6 +32,11 @@ class Region:
     zoom: int
     seed_file: Path
     stems: tuple[str, ...]  # folded word prefixes naming this region (see region_of_text)
+    # Only Kaunas and Vilnius: the surrounding district municipality (Kauno r. sav.) belongs to
+    # the region. `district_stems` are folded name prefixes ("kaun" matches "Kauno r."); and
+    # `district_town` is the label appended to district addresses in place of `town`.
+    district_stems: tuple[str, ...] = ()
+    district_town: str | None = None
 
 
 REGIONS: dict[str, Region] = {
@@ -52,12 +58,14 @@ REGIONS: dict[str, Region] = {
             SEED_DIR / "regions" / "vilnius.geojson",
             ("vilni", "pilait", "pasilaic", "karolinisk", "fabijonisk", "zirmun", "antakaln",
              "naujinink", "lazdyn", "justinisk", "virsulisk", "santarisk", "verkiai", "seskin"),
+            ("vilni",), "Vilniaus r.",
         ),
         Region(
             "kaunas", "Kaunas", ("kaunas",), "Kaunas", 54.8985, 23.9036, 12,
             SEED_DIR / "regions" / "kaunas.geojson",
             ("kaunas", "kauno", "kaune", "zaliakaln", "vilijampol", "petrasiun", "silainia",
              "aleksot", "panemun"),
+            ("kaun",), "Kauno r.",
         ),
         Region(
             "klaipeda", "Klaipėda", ("klaipeda",), "Klaipėda", 55.7033, 21.1443, 12,
@@ -79,11 +87,12 @@ REGIONS: dict[str, Region] = {
 REGION_KEYS = tuple(REGIONS)
 
 # A place name followed by one of these is a street or a district, not the town itself:
-# "Klaipėdos pl." (a street in Palanga), "Kauno r." (Kaunas district).
-_NOT_TOWN_NEXT = {
-    "r", "raj", "rajonas", "rajono", "g", "pl", "pr", "al", "gatve", "plentas", "prospektas",
-    "aleja", "skg", "kel", "tak",
-    "rajone", "sav", "savivaldybe", "savivaldybes", "apskr", "apskritis", "apskrities",
+# "Klaipėdos pl." (a street in Palanga), "Klaipėdos r." (Klaipėda district). The exception is the
+# district of a region that has one (see `Region.district_stems`): "Kauno r." is Kaunas.
+_DISTRICT_NEXT = {"r", "raj", "rajonas", "rajono", "rajone"}
+_NOT_TOWN_NEXT = _DISTRICT_NEXT | {
+    "g", "pl", "pr", "al", "gatve", "plentas", "prospektas", "aleja", "skg", "kel", "tak",
+    "sav", "savivaldybe", "savivaldybes", "apskr", "apskritis", "apskrities",
     "seniunija", "seniunijos", "seniunijoje", "sen",
 }  # fmt: skip
 
@@ -109,16 +118,33 @@ def resolve_alias(text: str) -> str | None:
 
 def region_of_text(*texts: str | None) -> str | None:
     """The region an address/title names, or None. The LAST named place wins (addresses read
-    street, settlement, town), and places followed by a street word or 'r.' are skipped."""
+    street, settlement, town). Places followed by a street word or 'r.' are skipped, except the
+    district of Kaunas and Vilnius ("Garliava, Kauno r." is Kaunas)."""
     tokens = re.findall(r"[a-z0-9]+", fold(" ".join(t for t in texts if t)))
     found: str | None = None
     for i, token in enumerate(tokens):
-        if i + 1 < len(tokens) and tokens[i + 1] in _NOT_TOWN_NEXT:
+        follower = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if follower in _NOT_TOWN_NEXT:
+            if follower in _DISTRICT_NEXT:
+                for region in REGIONS.values():
+                    if any(token.startswith(stem) for stem in region.district_stems):
+                        found = region.key
             continue
         for region in REGIONS.values():
             if any(token.startswith(stem) for stem in region.stems):
                 found = region.key
     return found
+
+
+def names_district(*texts: str | None) -> bool:
+    """True when the text names the district of Kaunas or Vilnius ("Garliava, Kauno r."): a
+    district-name stem followed by "r./raj./rajonas". Such an address is NOT the city itself."""
+    tokens = re.findall(r"[a-z0-9]+", fold(" ".join(t for t in texts if t)))
+    stems = tuple(stem for region in REGIONS.values() for stem in region.district_stems)
+    return any(
+        tokens[i + 1] in _DISTRICT_NEXT and token.startswith(stems)
+        for i, token in enumerate(tokens[:-1])
+    )
 
 
 def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

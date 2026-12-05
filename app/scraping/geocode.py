@@ -13,7 +13,15 @@ from datetime import UTC, datetime
 
 import httpx
 
-from app.core.regions import REGIONS, geocode_box, in_any_box, region_of_text
+from app.core.geo import point_in_polygon, validate_polygon
+from app.core.regions import (
+    REGIONS,
+    default_polygon,
+    geocode_box,
+    in_any_box,
+    names_district,
+    region_of_text,
+)
 from app.scraping.base import RawListing
 
 logger = logging.getLogger(__name__)
@@ -46,13 +54,14 @@ _ASCII = str.maketrans("ąčęėįšųūžĄČĘĖĮŠŲŪŽ", "aceeisuuzACEEISU
 
 def settlement_centroid(*texts: str | None) -> tuple[float, float] | None:
     """Centre of the first known settlement mentioned in the texts, else the centre of the
-    region (city) they name."""
+    region (city) they name. Text naming the district of Kaunas/Vilnius ("Garliava, Kauno r.")
+    gets no centre: the city centre would pass a district ad off as a city one."""
     haystack = " ".join(t for t in texts if t).translate(_ASCII).lower()
     for stem, point in SETTLEMENT_CENTROIDS:
         if stem in haystack:
             return point
     named = region_of_text(*texts)
-    if named is not None:
+    if named is not None and not names_district(*texts):
         return REGIONS[named].lat, REGIONS[named].lon
     return None
 
@@ -174,6 +183,13 @@ class Geocoder:
             inside = lat_min <= lat <= lat_max and lon_min <= lon <= lon_max
         else:
             inside = in_any_box(lat, lon)
+        if inside and names_district(query):
+            # The box of Kaunas/Vilnius reaches neighbouring towns (Jonava, Trakai): a district
+            # address must land in the seed polygon (city + district) itself.
+            target = region if region in REGIONS else region_of_text(query)
+            if target is not None and REGIONS[target].district_town:
+                ring = validate_polygon(default_polygon(target))
+                inside = point_in_polygon(lon, lat, ring)
         if not inside:
             logger.info("nominatim hit outside region ignored region=%s query=%r", region, query)
             return None

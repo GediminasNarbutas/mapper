@@ -11,7 +11,9 @@ fixed pattern, not copied from the site's links (which add `facets=1&mainCity=1&
     page N: https://www.skelbiu.lt/skelbimai/N?category_id=41&cities=121
 `cities=121` is Palanga municipality (Palanga, Šventoji, Monciškės, Kunigiškės...). 24 ads per page.
 Other regions only swap the `cities` id (`SKELBIU_CITY_IDS`, supplied by the user; never loaded
-live because of Cloudflare).
+live because of Cloudflare). Kaunas and Vilnius also search their district municipality, one more
+`cities` id each (`SKELBIU_DISTRICT_IDS`: Kauno r. 63, Vilniaus r. 466, read by the user from their
+own browser searches on 2026-12-04): the city URLs first, then the district's.
 The ad's own address line names the settlement (the second part), so the runner's polygon filter
 does the rest.
 
@@ -65,8 +67,14 @@ SKELBIU_CITY_IDS: dict[str, str] = {
     "siauliai": "265",
     "panevezys": "211",
 }
+# Kauno r. sav. and Vilniaus r. sav. (same URL form, other `cities` value).
+SKELBIU_DISTRICT_IDS: dict[str, str] = {"kaunas": "63", "vilnius": "466"}
 CITY_ID = SKELBIU_CITY_IDS["palanga"]
-_REGION_OF_CITY_ID = {city: region for region, city in SKELBIU_CITY_IDS.items()}
+# `cities` id -> (region key, is it the district's id)
+_PLACE_OF_CITY_ID: dict[str, tuple[str, bool]] = {
+    **{city: (region, False) for region, city in SKELBIU_CITY_IDS.items()},
+    **{city: (region, True) for region, city in SKELBIU_DISTRICT_IDS.items()},
+}
 CATEGORY_IDS: dict[ListingType, str] = {"apartment": "41", "house": "42", "land": "43"}
 IMAGE_HOSTS = ("skelbiu-img.dgn.lt", "aruodas-img.dgn.lt")
 
@@ -86,8 +94,8 @@ def _float(text: str) -> float:
 
 
 def _page(page_url: str) -> tuple[ListingType, str, int]:
-    """(type, region key, page number) of a category page URL; only our own two query keys and a
-    known city id are accepted (no city filter would mean the whole country)."""
+    """(type, `cities` id, page number) of a category page URL; only our own two query keys and
+    a known city id are accepted (no city filter would mean the whole country)."""
     parts = urlsplit(page_url)
     query = parse_qs(parts.query)
     path = _LIST_PATH.match(parts.path)
@@ -97,10 +105,10 @@ def _page(page_url: str) -> tuple[ListingType, str, int]:
         path is None
         or category not in _KIND_OF_CATEGORY
         or len(query.get("cities", [])) != 1
-        or city not in _REGION_OF_CITY_ID
+        or city not in _PLACE_OF_CITY_ID
     ):
         raise ValueError(f"not a skelbiu.lt region category url: {page_url[:200]}")
-    return _KIND_OF_CATEGORY[category], _REGION_OF_CITY_ID[city], int(path.group(1) or 1)
+    return _KIND_OF_CATEGORY[category], city, int(path.group(1) or 1)
 
 
 def _page_url(category: str, number: int, city_id: str) -> str:
@@ -184,10 +192,17 @@ class Skelbiu:
     def search_urls(
         self, types: tuple[ListingType, ...], region: str | None = "palanga"
     ) -> list[str]:
-        city = SKELBIU_CITY_IDS.get(region or "")
-        if city is None:
-            return []
-        return [_page_url(CATEGORY_IDS[t], 1, city) for t in types if t in CATEGORY_IDS]
+        cities = [
+            c
+            for c in (SKELBIU_CITY_IDS.get(region or ""), SKELBIU_DISTRICT_IDS.get(region or ""))
+            if c
+        ]
+        return [
+            _page_url(CATEGORY_IDS[t], 1, city)
+            for city in cities  # the city first, then the district
+            for t in types
+            if t in CATEGORY_IDS
+        ]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
@@ -197,8 +212,9 @@ class Skelbiu:
                 "skelbiu.lt served its mobile site (window narrower than 1280 px); "
                 "desktop markup is required"
             )
-        kind, region, current = _page(page_url)
-        town = REGIONS[region].town
+        kind, city_id, current = _page(page_url)
+        region, is_district = _PLACE_OF_CITY_ID[city_id]
+        town = (REGIONS[region].district_town if is_district else None) or REGIONS[region].town
         container = soup.select_one("#items-list-container")
         if container is None:
             raise ValueError("skelbiu.lt page has no results list (markup changed or blocked)")
@@ -207,10 +223,10 @@ class Skelbiu:
         for card in cards:
             if (parsed := _to_listing(card, kind, town)) and parsed.source_id not in listings:
                 listings[parsed.source_id] = parsed
-        return list(listings.values()), self._next(soup, kind, region, current), len(cards)
+        return list(listings.values()), self._next(soup, kind, city_id, current), len(cards)
 
     @staticmethod
-    def _next(soup: BeautifulSoup, kind: ListingType, region: str, current: int) -> str | None:
+    def _next(soup: BeautifulSoup, kind: ListingType, city_id: str, current: int) -> str | None:
         """`link[rel=next]` is only a "there is more" signal; the URL is rebuilt from our pattern
         (robots.txt: only category_id and cities; the site's own link adds facet parameters)."""
         link = soup.select_one("link[rel=next][href]")
@@ -219,7 +235,7 @@ class Skelbiu:
         match = _LIST_PATH.match(urlsplit(str(link["href"])).path)
         if match is None or int(match.group(1) or 1) != current + 1:
             return None
-        return _page_url(CATEGORY_IDS[kind], current + 1, SKELBIU_CITY_IDS[region])
+        return _page_url(CATEGORY_IDS[kind], current + 1, city_id)
 
 
 SOURCE = Skelbiu()
