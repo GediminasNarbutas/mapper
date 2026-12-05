@@ -202,10 +202,12 @@ Then, in the UI:
 
 The automated version of this is `tests/e2e/test_captcha_ui.py` and `tests/unit/test_captcha.py`.
 
-### Real challenge (aruodas.lt / skelbiu.lt): OPEN, needs you
+### Real challenge (aruodas.lt / skelbiu.lt): confirmed by the owner 2026-12-05
 
-Acceptance item of milestone M8 that can only be done by a human against the real sites, after
-deploying (the sites block headless access, so this cannot be automated or faked):
+The owner reported that scraping and the CAPTCHA confirmation work, from a PC and a phone, with no
+source errors (how long the cookies last was not recorded). It can only be tested by a human
+against the real sites (they block headless access, so this cannot be automated or faked). To
+repeat it:
 
 1. Deploy as in `DEPLOYMENT.md` with a working `PUBLIC_BASE_URL` and Discord webhook.
 2. Set `SOURCES=aruodas,skelbiu` (or leave empty for all), then **Scrape now**.
@@ -217,10 +219,6 @@ deploying (the sites block headless access, so this cannot be automated or faked
    and that listings from that source appear on the map).
 6. Repeat once the next day (profile cookie persistence): the site should be fetched without a new
    challenge, or with one quick solve.
-7. Report back: did the solve work, did the listings parse (the parsers were built from captures,
-   so a real run is their first test), how long do cookies last.
-
-Then tick the last item of M8 in `docs/PLAN.md`.
 
 ## 7. Release checks (what the final gate runs)
 
