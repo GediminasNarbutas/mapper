@@ -62,11 +62,15 @@ window.mapperMarkers = (function () {
       badge = el("span", "pin-badges");
       badge.append(...badges);
     }
+    // A finger needs a bigger target than a mouse: the pin box grows to 36px on touch screens
+    // while the drawn pin stays 22px (CSS .pin-touch), so the map looks the same.
+    if (window.mapperDevice.touch) classes.push("pin-touch");
+    const box = window.mapperDevice.touch ? 36 : 22;
     return L.divIcon({
       className: classes.join(" "),
       html: badge, // empty or our own badge nodes: nothing scraped may ever go into a divIcon
-      iconSize: [22, 22],
-      iconAnchor: [11, 11],
+      iconSize: [box, box],
+      iconAnchor: [box / 2, box / 2],
     });
   }
 
@@ -117,6 +121,8 @@ window.mapperMarkers = (function () {
     if (listing.removed_at) meta.push("removed");
     if (listing.price_alerts_ignored) meta.push("price alerts ignored");
     body.appendChild(el("div", "card-meta", meta.join(" · ")));
+    // Why the daily link check took this ad off the list (only shown where the API sends it).
+    if (listing.gone_reason) body.appendChild(el("div", "card-gone", "Link check: " + listing.gone_reason));
     card.appendChild(body);
     return card;
   }
@@ -178,6 +184,7 @@ window.mapperMarkers = (function () {
   function groupLine(sibling, error) {
     const row = el("div", "card-link-row");
     row.appendChild(siblingLink(sibling));
+    if (sibling.gone_reason) row.appendChild(el("span", "card-gone", "Link check: " + sibling.gone_reason));
     const button = el("button", "split-btn", "Not the same property");
     button.type = "button";
     button.title = "Take this ad out of the group; automatic matching will not put it back.";
@@ -240,6 +247,9 @@ window.mapperMarkers = (function () {
   let openId = null;
   let rebuilding = false;
   map.on("popupopen", (event) => {
+    // Never wider than the screen minus some margin (phones are ~390px wide, and rotate).
+    event.popup.options.maxWidth = Math.min(300, window.innerWidth - 40);
+    event.popup.update();
     const source = event.popup && event.popup._source;
     for (const [id, entry] of entries) if (entry.marker === source) openId = id;
   });
@@ -262,17 +272,21 @@ window.mapperMarkers = (function () {
         keyboard: false,
       });
       // Functions (not elements) so cards are only built when actually hovered/opened.
-      marker.bindTooltip(() => buildCard(listing), {
-        direction: "top",
-        offset: [0, -10],
-        opacity: 1,
-        className: "card-tip",
-      });
+      // Not on touch screens: Leaflet opens tooltips on tap, which would stack the hover card
+      // on top of the popup that the same tap opens.
+      if (!window.mapperDevice.touch) {
+        marker.bindTooltip(() => buildCard(listing), {
+          direction: "top",
+          offset: [0, -10],
+          opacity: 1,
+          className: "card-tip",
+        });
+      }
       // Built once per marker: Leaflet calls this function again on every popup.update(), and
       // buildPopup starts a fetch, so without the cache the update after the fetch would loop.
       let popupContent = null;
       marker.bindPopup(() => popupContent || (popupContent = buildPopup(listing)), {
-        maxWidth: 300,
+        maxWidth: 300, // narrowed to the screen on every open, see the popupopen handler
         className: "card-popup",
       });
       marker.on("click", () =>

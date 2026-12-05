@@ -56,7 +56,8 @@
         "div",
         "run-counts",
         "found " + row.found + " · new " + row.new_count + " · price changes " +
-          row.price_changed + " · removed " + row.removed
+          row.price_changed + " · removed " + row.removed +
+          (row.links_gone > 0 ? " · links gone " + row.links_gone : "")
       )
     );
     if (row.error) item.appendChild(el("div", "run-error", row.error));
@@ -96,14 +97,18 @@
       parts.push("finishing…");
     } else {
       // done == total with a job current: a CAPTCHA was solved and its site is scraped again.
-      const rescrape = now && progress.done >= progress.total;
+      const checking = now && now.phase === "checking_links";
+      const rescrape = now && !checking && progress.done >= progress.total;
       if (!rescrape) parts.push(progress.done + " of " + progress.total + " sources");
       if (progress.stopping) {
         parts.push("stopping…");
       } else if (progress.waiting_captcha.length > 0) {
         parts.push("waiting for CAPTCHA: " + progress.waiting_captcha.join(", "));
       }
-      if (now && !progress.stopping) {
+      if (checking && !progress.stopping) {
+        // The link check of a source (after its last region): opens the listing pages one by one.
+        parts.push(now.source + ": checking links " + now.links_checked + "/" + now.links_total);
+      } else if (now && !progress.stopping) {
         let line = (rescrape ? "re-scraping " : "now: ") + now.source;
         if (now.region) line += " (" + regionName(now.region) + ")";
         if (rescrape) line += " after CAPTCHA";
@@ -124,6 +129,8 @@
     summary.replaceChildren();
     sourceList.replaceChildren();
     progressBox.hidden = true;
+    // The phone's Scrape tab shows a dot while a run is going (see app.css).
+    document.body.classList.toggle("scrape-running", !!running);
     if (running) renderProgress(progress);
     if (run === null) {
       summary.textContent = "No scrape has run for this region yet.";
@@ -246,6 +253,7 @@
     polling = true;
     button.disabled = true;
     // Feedback at once; the first poll replaces it with real numbers.
+    document.body.classList.add("scrape-running");
     progressBox.hidden = false;
     progressBar.removeAttribute("value");
     progressText.textContent = "starting…";
@@ -265,6 +273,7 @@
       button.disabled = false;
       stopButton.hidden = true;
       stopButton.disabled = false;
+      document.body.classList.remove("scrape-running");
       if (stopping) message.textContent = "";
       stopping = false;
       document.dispatchEvent(new Event("mapper:refresh"));

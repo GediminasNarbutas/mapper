@@ -170,3 +170,26 @@ def test_run_of_another_region_keeps_the_bar_and_labels_the_rows(page: Page, ser
     expect(page.locator("#run-progress-text")).to_contain_text("now: skelbiu (Kaunas)")
     expect(page.locator("#run-summary")).to_contain_text("Last run")
     expect(page.locator("#run-summary")).to_contain_text("scraping another region")
+
+
+def test_link_check_phase_and_links_gone_count(page: Page, server: str) -> None:
+    progress = {
+        "run_id": 1, "total": 3, "done": 1,
+        "current": {"source": "skelbiu", "region": None, "phase": "checking_links",
+                    "links_checked": 3, "links_total": 20},
+        "waiting_captcha": [], "stopping": False, "finishing": False,
+    }  # fmt: skip
+    body = payload(True, progress)
+    body["sources"][0]["links_gone"] = 4
+    page.route(
+        "**/api/runs/latest*",
+        lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(body)
+        ),
+    )
+    page.goto(server + "/")
+    expect(page.locator("#run-progress-text")).to_have_text(
+        "1 of 3 sources · skelbiu: checking links 3/20"
+    )
+    expect(page.locator("#run-sources .run-counts").first).to_contain_text("· links gone 4")
+    assert page.problems == []

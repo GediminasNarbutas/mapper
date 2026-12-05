@@ -379,3 +379,19 @@ def test_panel_can_be_hidden(page: Page, server: str, dialogs: list[str]) -> Non
     expect(page.locator("#side")).to_be_hidden()
     expect(page.locator("#btn-panel")).to_have_text("Show panel")
     check_clean(page, dialogs)
+
+
+def test_popup_shows_the_link_check_reason(page: Page, server: str, dialogs: list[str]) -> None:
+    def add_reason(route) -> None:  # noqa: ANN001 - playwright Route
+        response = route.fetch()
+        items = response.json()
+        for item in items:
+            item["gone_reason"] = "HTTP 404 <b>x</b>"
+        route.fulfill(response=response, json=items)
+
+    page.route("**/api/listings?*", add_reason)
+    open_map(page, server)
+    page.locator("#list-body tr").first.click()
+    gone = page.locator(".leaflet-popup .card-gone")
+    expect(gone).to_have_text("Link check: HTTP 404 <b>x</b>")  # literal text, not markup
+    assert dialogs == []

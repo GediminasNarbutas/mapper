@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
   <title>Solve CAPTCHA - Mapper</title>
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
@@ -16,7 +17,24 @@
       <span id="solve-message" role="status"></span>
     </div>
     <p id="solve-help" hidden></p>
-    <div id="solve-screen" hidden></div>
+    <!-- Phone helpers for the remote browser (shown only on touch/compact screens, only while a
+         remote screen is connected). Zoom is client-side: the remote window size never changes. -->
+    <div id="solve-tools" hidden>
+      <button id="btn-zoom" type="button" aria-pressed="false" disabled>Zoom in</button>
+      <button id="btn-move" type="button" aria-pressed="false" disabled
+              title="Drag the screen around instead of clicking on it">Move screen</button>
+      <div id="solve-typing">
+        <input id="solve-type" type="text" autocomplete="off" autocapitalize="off"
+               autocorrect="off" spellcheck="false" disabled
+               placeholder="Type here, then Send" aria-label="Text to type into the remote browser">
+        <button id="btn-type-send" type="button" disabled>Send</button>
+        <button id="btn-type-enter" type="button" disabled>Enter</button>
+        <button id="btn-type-backspace" type="button" disabled>Backspace</button>
+      </div>
+    </div>
+    <div id="solve-viewport">
+      <div id="solve-screen" hidden></div>
+    </div>
   </div>
   <script type="module" src="/static/js/captcha.js"></script>
 </body>

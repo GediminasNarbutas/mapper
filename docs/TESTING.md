@@ -48,6 +48,35 @@ Starts a real uvicorn process on a free port with a temporary data directory and
 listings, drives it with headless Chromium (polygon editing, filters, list/map sync, popups, the
 CAPTCHA page) and tears it down. Map tiles are replaced by a blank PNG, so no internet is needed.
 
+### Mobile
+
+`tests/e2e/test_mobile_ui.py` and `tests/e2e/test_captcha_mobile_ui.py` run the same app in an
+emulated phone (390x844, touch, 2x pixels; `phone_page` in `tests/e2e/conftest.py`), plus tablet
+sizes and a desktop guard. They check the layout switch (tab bar, cards, sort menu), tap sizes
+(44 px), popups and pins on touch, area editing by touch including "Remove points", "Fix location"
+by dragging, and the CAPTCHA page: one-screen layout, Zoom in / Move screen, and the typing field.
+`touch_drag` in the conftest sends real touch events through the DevTools protocol.
+
+The remote CAPTCHA screen cannot run without Xvfb, so those tests answer the API calls themselves
+and replace noVNC by a small recording stand-in: they prove the page logic, not noVNC's own touch
+handling. That is what the checklist below is for.
+
+**Real-device checklist (manual, an emulator cannot replace these)**
+- [ ] iPhone (Safari) and Android (Chrome): open the map, switch all four tabs, rotate the phone
+      in each: nothing scrolls sideways, the tab bar stays at the bottom, no zoom on tapping a field.
+- [ ] Tap a listing card: the map opens with its popup fully on screen; tap a pin: popup, no hover
+      card; the popup scrolls when it is long; the pin is easy to hit.
+- [ ] Edit the area with a finger: drag a corner, drag a midpoint to add one, "Remove points"
+      then tap a corner; Save. "Fix location": drag the pin, Save.
+- [ ] A real CAPTCHA solve on each phone: open the Discord link (also from Discord's in-app
+      browser: the `#t=` part must survive), tap a checkbox, drag a slider with Move screen off,
+      Zoom in / Move screen / Fit, type text with the field and Send, Enter, Backspace (try
+      `ąčęėįšųūž` and an uppercase letter: check they appear in the remote browser), then Done.
+      If noVNC taps or drags misbehave on a device, the fallback is in the phase-1 notes of
+      `docs/plans/2026-12-05-mobile-friendly.md` (clip the viewport instead of scaling).
+- [ ] Tablet portrait gets the phone layout; tablet landscape the desktop layout with a wider
+      (24 px) panel handle.
+
 ## 3. Live smoke tests
 
 ```

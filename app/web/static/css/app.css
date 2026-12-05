@@ -49,6 +49,15 @@ html, body {
 body {
   display: flex;
   flex-direction: column;
+  overscroll-behavior: none; /* no pull-to-refresh / rubber band over the map on phones */
+}
+
+/* Phones: 100% height includes the browser's address bar, so the bottom of the page hides
+   behind it. dvh follows the bar as it shows and hides. */
+@supports (height: 100dvh) {
+  html, body {
+    height: 100dvh;
+  }
 }
 
 /* Author display rules would otherwise beat the HTML "hidden" attribute. */
@@ -88,6 +97,7 @@ button {
   background: var(--tint-soft);
   color: var(--tint-text);
   cursor: pointer;
+  touch-action: manipulation; /* no double-tap-to-zoom delay on buttons */
   transition: background var(--ease), opacity var(--ease), transform var(--ease);
 }
 
@@ -128,6 +138,7 @@ button:disabled {
 }
 
 input[type="number"],
+input[type="text"],
 select {
   font: inherit;
   font-size: 15px;
@@ -148,16 +159,19 @@ select option {
   color: var(--label);
 }
 
-input[type="number"]::placeholder {
+input[type="number"]::placeholder,
+input[type="text"]::placeholder {
   color: var(--label-3);
 }
 
 input[type="number"]:hover,
+input[type="text"]:hover,
 select:hover {
   background: var(--fill-hover);
 }
 
 input[type="number"]:focus-visible,
+input[type="text"]:focus-visible,
 select:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--tint);
@@ -840,21 +854,21 @@ body.resizing {
 }
 
 /* Narrow panel: hide the less important columns instead of squeezing all of them.
-   Column order: price, per m2, size, first seen, type, source, alerts. */
+   Columns are picked by class (not position) so the phone card layout can reuse the cells. */
 @container (max-width: 480px) {
-  #list-table th:nth-child(6), #list-table td:nth-child(6) {
+  #list-table .col-source {
     display: none;
   }
 }
 
 @container (max-width: 440px) {
-  #list-table th:nth-child(4), #list-table td:nth-child(4) {
+  #list-table .col-date {
     display: none;
   }
 }
 
 @container (max-width: 340px) {
-  #list-table th:nth-child(5), #list-table td:nth-child(5) {
+  #list-table .col-type {
     display: none;
   }
 }
@@ -1215,6 +1229,10 @@ body.resizing {
   overflow-wrap: anywhere;
 }
 
+.card-gone {
+  color: var(--orange);
+}
+
 .card-facts,
 .card-meta {
   color: var(--label-2);
@@ -1309,5 +1327,615 @@ body.resizing {
 @media (max-width: 480px) {
   .build-version {
     display: none;
+  }
+}
+
+/* =====================================================================================
+   Mobile support. Everything below only matters on small or touch screens; the rules above
+   are the desktop layout and stay as they are. Two blocks:
+
+   1. "compact" (phones in both orientations, tablets in portrait): a different layout, one
+      full-screen view at a time with a tab bar (see js/tabs.js).
+   2. "touch sizing" (the same plus tablets in landscape): bigger tap targets.
+   Browser tests: tests/e2e/test_mobile_ui.py, tests/e2e/test_captcha_mobile_ui.py.
+   ===================================================================================== */
+
+/* ---- things that exist in the HTML only for the phone layout: invisible on desktop ---- */
+#btn-tools,
+#tabbar,
+#list-sort-label,
+#list-sort,
+#dup-hint,
+#btn-remove-points,
+#solve-tools,
+#tab-running,
+#list-table td.col-where {
+  display: none;
+}
+
+/* The wrapper around the toolbar's area/history buttons does not exist as a box on desktop. */
+#toolbar-tools {
+  display: contents;
+}
+
+/* The solve screen can be zoomed to 1:1 and panned (phones; see js/captcha.js). The box is
+   scrollable on every device; on desktop the screen fits, so no scrollbar ever shows. */
+#solve-viewport {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+#solve-screen.zoomed {
+  width: 1600px;
+  max-width: none;
+  max-height: none;
+}
+
+/* "Move screen" is on: touches pass through the remote screen and scroll the box instead. */
+#solve-viewport.moving #solve-screen {
+  pointer-events: none;
+}
+
+/* Pins on touch screens: the clickable box is 36px but the drawn pin stays 22px, so the
+   badges (placed relative to the box) move in by the 7px the box grew on each side. */
+.pin-touch::before { inset: 10px; }
+.pin-touch.pin-drop::after { top: 2px; right: 2px; }
+.pin-touch .pin-count { bottom: 1px; right: -1px; }
+.pin-touch .pin-mute { top: 0; left: 0; }
+
+/* ---------- 1. compact layout ---------- */
+@media (max-width: 900px), (max-height: 500px) {
+  /* Toolbar: region picker + "Menu"; the area/history buttons unfold under it. */
+  #toolbar {
+    gap: 6px;
+    padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px
+      max(10px, env(safe-area-inset-left));
+  }
+
+  #btn-tools {
+    display: inline-block;
+    margin-left: auto;
+  }
+
+  #region-picker {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  #region-picker > label[for="region"] {
+    display: none; /* the select speaks for itself; saves a line */
+  }
+
+  #region {
+    min-width: 0;
+    max-width: 11em;
+  }
+
+  #toolbar-tools {
+    display: none;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  body.tools-open #toolbar-tools,
+  body.area-editing #toolbar-tools {
+    display: flex;
+  }
+
+  /* While the area is edited, only the editing buttons are left. */
+  body.area-editing #region-picker,
+  body.area-editing #btn-tools {
+    display: none;
+  }
+
+  #toolbar .separator,
+  #toolbar .spacer,
+  #btn-panel {
+    display: none;
+  }
+
+  /* Editing needs the map: keep only Draw / Save / Cancel / Remove points and the hint
+     (History, Revert and Reset are disabled while editing anyway). */
+  body.area-editing #toolbar-tools > strong,
+  body.area-editing #toolbar-tools > label[for="history"],
+  body.area-editing #history,
+  body.area-editing #btn-revert,
+  body.area-editing #btn-area-reset,
+  body.area-editing #btn-seen {
+    display: none;
+  }
+
+  #help {
+    flex: 1 1 100%;
+  }
+
+  /* Locate bar: label, then the address on its own full-width line, then the buttons. */
+  #locate-address {
+    flex: 1 1 100%;
+  }
+
+  /* Side panel: lies over the map (the map keeps its size), one section per view. */
+  #main {
+    position: relative;
+  }
+
+  #side-resizer {
+    display: none;
+  }
+
+  #side {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 1050; /* above the map panes (up to 1000), below the toolbar (1200) */
+    /* resize.js sets an inline width for desktop; here the panel simply fills the screen. */
+    width: auto !important;
+    min-width: 0;
+    max-width: none;
+    padding: 0 max(8px, env(safe-area-inset-right)) 16px max(8px, env(safe-area-inset-left));
+    overscroll-behavior: contain;
+  }
+
+  body[data-view="list"] #side,
+  body[data-view="filters"] #side,
+  body[data-view="scrape"] #side {
+    display: block;
+  }
+
+  #side > section,
+  #side > details {
+    display: none;
+    margin: 8px 0;
+  }
+
+  body[data-view="scrape"] #run-panel,
+  body[data-view="filters"] #filters,
+  body[data-view="list"] #list-panel {
+    display: block;
+  }
+
+  /* The tab names the view, so the section headers would only repeat it. */
+  #filters > summary,
+  #list-panel > summary {
+    display: none;
+  }
+
+  /* Tab bar */
+  #tabbar {
+    display: flex;
+    flex: none;
+    position: relative;
+    z-index: 1200;
+    background: var(--bg-grouped);
+    border-top: 0.5px solid var(--separator);
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  #tabbar button {
+    flex: 1;
+    min-height: 56px;
+    border-radius: 0;
+    background: none;
+    color: var(--label-2);
+    font-size: 13px;
+  }
+
+  #tabbar button[aria-pressed="true"] {
+    color: var(--tint-text);
+    background: var(--tint-soft);
+  }
+
+  body.area-editing #tabbar {
+    display: none;
+  }
+
+  #tab-count {
+    font-weight: 400;
+  }
+
+  /* Dot on the Scrape tab while a run is going. */
+  body.scrape-running #tab-running {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--green);
+    vertical-align: middle;
+  }
+
+  /* Listings as cards: the table is turned into stacked blocks. Each row is a small grid:
+       price      EUR/m2 ........ bell
+       title and address ........ tick box
+       size       type    source  date                                              */
+  #list-table,
+  #list-table tbody {
+    display: block;
+  }
+
+  #list-table thead {
+    display: none; /* the sort menu replaces the clickable headers */
+  }
+
+  #dup-bar {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    flex-wrap: wrap;
+    background: var(--bg-grouped);
+    border-bottom: 0.5px solid var(--separator);
+  }
+
+  #list-sort-label {
+    display: inline;
+    color: var(--label-2);
+    font-size: 13px;
+  }
+
+  #list-sort {
+    display: inline-block;
+  }
+
+  #dup-hint {
+    display: block;
+    flex: 1 1 100%;
+    color: var(--label-2);
+    font-size: 13px;
+  }
+
+  #list-body tr {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto;
+    align-items: center;
+    column-gap: 10px;
+    row-gap: 2px;
+    padding: 10px 12px;
+    border-bottom: 0.5px solid var(--separator);
+  }
+
+  #list-body tr:last-child {
+    border-bottom: 0;
+  }
+
+  /* "New" marker: the yellow bar moves from the price cell to the whole card. */
+  #list-body tr.row-new {
+    box-shadow: inset 3px 0 0 var(--yellow);
+  }
+
+  #list-table #list-body tr.row-new td:first-child {
+    box-shadow: none;
+  }
+
+  /* Specific selectors on purpose: they must beat the desktop cell rules and the narrow-panel
+     rules that hide columns (a phone panel is narrow but has room for these cards). */
+  #list-table #list-body td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    color: var(--label-2);
+    font-size: 13px;
+  }
+
+  #list-table #list-body td.col-price {
+    grid-column: 1;
+    grid-row: 1;
+    color: var(--label);
+    font-size: 17px;
+    font-weight: 700;
+  }
+
+  #list-table #list-body td.col-perm2 {
+    grid-column: 2 / 4;
+    grid-row: 1;
+  }
+
+  #list-table #list-body td.col-perm2:not(:empty)::after {
+    content: " \20AC/m\00B2";
+  }
+
+  #list-table #list-body td.col-alerts {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  #list-table #list-body td.col-where {
+    grid-column: 1 / 4;
+    grid-row: 2;
+    color: var(--label);
+    font-size: 15px;
+    min-width: 0;
+  }
+
+  #list-body .where-title,
+  #list-body .where-gone {
+    color: var(--orange);
+    font-size: 13px;
+  }
+
+  #list-body .where-address {
+    overflow-wrap: anywhere;
+  }
+
+  #list-body .where-address {
+    color: var(--label-2);
+    font-size: 13px;
+  }
+
+  #list-table #list-body td.col-pick {
+    grid-column: 4;
+    grid-row: 2;
+  }
+
+  #list-table #list-body td.col-size { grid-column: 1; grid-row: 3; }
+  #list-table #list-body td.col-type { grid-column: 2; grid-row: 3; }
+  #list-table #list-body td.col-source { grid-column: 3; grid-row: 3; }
+  #list-table #list-body td.col-date { grid-column: 4; grid-row: 3; text-align: right; }
+
+  /* Filter fields use the full width. */
+  #filter-form {
+    padding: 0 12px 4px;
+  }
+
+  /* CAPTCHA page: one screen, no page scrolling. The remote screen takes all the space that is
+     left, the Cancel / Done bar sits at the bottom where the thumb is. */
+  #solve-page {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    height: 100vh; /* fallback for browsers without dvh */
+    height: 100dvh;
+    max-width: none;
+    margin: 0;
+    overflow: hidden;
+    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+
+  #solve-page h1 {
+    flex: none;
+    margin: 0 0 6px;
+    font-size: 17px;
+  }
+
+  #solve-help {
+    flex: none;
+    margin: 0 0 8px;
+  }
+
+  #solve-viewport {
+    flex: 1;
+    min-height: 0;
+  }
+
+  #solve-screen {
+    width: 100%;
+    max-height: none;
+  }
+
+  #solve-bar {
+    order: 1; /* after the screen */
+    flex: none;
+    margin: 8px 0 0;
+    gap: 8px;
+  }
+
+  #solve-message {
+    order: 0;
+    flex: 1 1 100%;
+  }
+
+  #solve-message:empty {
+    display: none;
+  }
+
+  #btn-cancel-solve {
+    order: 1;
+  }
+
+  #solve-countdown {
+    order: 2;
+    flex: 1;
+    text-align: center;
+  }
+
+  #btn-done {
+    order: 3;
+  }
+
+  #solve-bar button {
+    min-width: 96px;
+    min-height: 48px;
+  }
+}
+
+/* ---------- 2. touch sizing ---------- */
+@media (pointer: coarse), (max-width: 900px), (max-height: 500px) {
+  /* 44px is the usual minimum for a finger; 16px text stops iOS from zooming into fields. */
+  button,
+  select,
+  input[type="number"],
+  input[type="text"] {
+    min-height: 44px;
+  }
+
+  select,
+  input[type="number"],
+  input[type="text"] {
+    font-size: 16px;
+  }
+
+  #dup-bar button,
+  .alert-toggle,
+  .locate-btn,
+  .split-btn,
+  .mute-btn {
+    min-height: 44px;
+    min-width: 44px;
+    font-size: 15px;
+  }
+
+  #btn-scrape,
+  #btn-stop-scrape {
+    min-height: 48px;
+    padding: 0 20px;
+  }
+
+  #btn-remove-points {
+    display: inline-block; /* desktop has right-click instead */
+  }
+
+  /* Checkboxes are drawn 22px. A checkbox cannot take padding, so the tick in the list gets a
+     44px cell around it instead (a tap on the cell ticks the box, see list.js). */
+  input[type="checkbox"]:not([role="switch"]) {
+    width: 22px;
+    height: 22px;
+  }
+
+  #list-table #list-body td.col-pick {
+    display: grid;
+    place-items: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .field-row.checks label,
+  #scrape-menu label {
+    min-height: 44px;
+    box-sizing: border-box;
+  }
+
+  .field-row.checks label {
+    padding: 4px 14px;
+  }
+
+  .switch {
+    min-height: 44px;
+  }
+
+  #side-resizer {
+    width: 24px;
+  }
+
+  /* Links that matter on a phone: the CAPTCHA links are tap targets. */
+  a.run-captcha,
+  #captcha-banner a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+
+  /* Map controls, popup */
+  .leaflet-bar a,
+  .leaflet-touch .leaflet-bar a {
+    width: 44px;
+    height: 44px;
+    line-height: 44px;
+  }
+
+  .leaflet-container a.leaflet-popup-close-button {
+    width: 40px;
+    height: 40px;
+    font-size: 26px;
+    line-height: 38px;
+    top: 2px;
+    right: 2px;
+  }
+
+  .leaflet-popup-content {
+    margin-right: 36px; /* room for the bigger close button */
+  }
+
+  /* A tall popup scrolls inside itself instead of running off the screen. */
+  .leaflet-popup-content {
+    max-height: 55vh; /* fallback for browsers without dvh */
+    max-height: 55dvh;
+    overflow-y: auto;
+  }
+
+  /* Polygon corner handles are 14px (10px for the "add a point" ones): an invisible ring around
+     them makes them easy to grab with a finger. */
+  .leaflet-container .marker-icon::after {
+    content: "";
+    position: absolute;
+    inset: -14px;
+  }
+
+  .leaflet-container .marker-icon-middle::after {
+    inset: -16px;
+  }
+
+  /* Locate bar and solve tools */
+  #solve-tools {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  #solve-typing {
+    display: flex;
+    flex: 1 1 320px;
+    gap: 6px;
+  }
+
+  #solve-type {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+}
+
+/* ---------- touch devices: no hover, so hover colours would stay stuck after a tap ---------- */
+@media (hover: none) {
+  button:hover:not(:disabled) {
+    background: var(--tint-soft);
+  }
+
+  #btn-scrape:hover:not(:disabled),
+  #btn-save:hover:not(:disabled),
+  #btn-done:hover:not(:disabled) {
+    background: var(--tint-fill);
+  }
+
+  #tabbar button:hover:not(:disabled):not([aria-pressed="true"]) {
+    background: none;
+  }
+
+  input[type="number"]:hover,
+  input[type="text"]:hover,
+  select:hover {
+    background: var(--fill);
+  }
+
+  #side summary:hover {
+    background: none;
+  }
+
+  #list-table th:hover {
+    color: var(--label-2);
+  }
+
+  #list-body tr:hover:not(.selected):not(.hover) {
+    background: none;
+  }
+
+  .field-row.checks label:hover {
+    background: var(--fill);
+  }
+
+  .mute-btn:hover:not(:disabled):not(.is-muted) {
+    background: none;
+  }
+
+  .leaflet-bar a:hover {
+    background: transparent;
+  }
+
+  .leaflet-container a.leaflet-popup-close-button:hover {
+    background: none;
+    color: var(--label-2);
   }
 }

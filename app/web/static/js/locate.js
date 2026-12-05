@@ -70,7 +70,15 @@ window.mapperLocate = (function () {
   function pinIcon(listing) {
     const classes = ["pin", "pin-manual", "locate-pin"];
     if (KNOWN_TYPES.includes(listing.type)) classes.push("pin-" + listing.type);
-    return L.divIcon({ className: classes.join(" "), html: "", iconSize: [22, 22], iconAnchor: [11, 11] });
+    // Same bigger touch box as the listing pins (see map.js iconFor).
+    if (window.mapperDevice.touch) classes.push("pin-touch");
+    const box = window.mapperDevice.touch ? 36 : 22;
+    return L.divIcon({
+      className: classes.join(" "),
+      html: "",
+      iconSize: [box, box],
+      iconAnchor: [box / 2, box / 2],
+    });
   }
 
   // Called from the popup button. Throws an Error with a message for the popup to show.
@@ -94,6 +102,12 @@ window.mapperLocate = (function () {
     dom.address.value = "";
     dom.editArea.disabled = true; // one editor at a time
     dom.bar.hidden = false;
+    // The popup's auto-pan and the bar (which makes the map shorter) can leave the pin at the
+    // edge of the map, under a finger-sized tab bar. On a phone, put it back in the middle.
+    if (window.mapperDevice.compact()) {
+      map.invalidateSize();
+      map.setView(marker.getLatLng(), map.getZoom(), { animate: false });
+    }
     showMode("edit");
     say("Type an address and press Find, or drag the pin.");
   }
