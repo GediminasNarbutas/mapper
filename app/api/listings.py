@@ -78,6 +78,9 @@ def _public(row: dict[str, Any]) -> dict[str, Any]:
         "first_seen": row["first_seen"],
         "last_seen": row["last_seen"],
         "removed_at": row["removed_at"],
+        # Why the link check removed it ("HTTP 404", "marker: parduota", ...); None otherwise.
+        "gone_reason": row["gone_reason"],
+        "link_checked_at": row["link_checked_at"],
         "group_id": row["group_id"],
         "price_alerts_ignored": bool(row["price_alerts_ignored"]),
         "region": row["region"],

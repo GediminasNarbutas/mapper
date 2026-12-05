@@ -4,8 +4,9 @@ Everything here executes in ONE worker thread (see start_background): it owns it
 connection (WAL lets it write while the API reads) and its own Playwright browser.
 
 Per source, sequentially: fetch search pages -> parse -> (detail page for coordinates, only if
-needed) -> geocode -> upsert -> thumbnail. A failing or blocked source is recorded and the
-remaining sources still run.
+needed) -> geocode -> upsert -> thumbnail, then (after the source's last job) the link check: a few
+stored listings are opened to see whether their page is gone. A failing or blocked source is
+recorded and the remaining sources still run.
 """
 
 import json
@@ -28,9 +29,9 @@ from app.core.regions import REGIONS, geocode_box, nearest_region, region_of_tex
 from app.core.urls import is_https_on_domain
 from app.db import repo
 from app.db.connection import connect, migrate
-from app.scraping import captcha
+from app.scraping import captcha, linkcheck
 from app.scraping.base import LISTING_TYPES, NoResults, RawListing, Source
-from app.scraping.browser import BrowserFetcher, SiteBlocked
+from app.scraping.browser import BrowserFetcher, FetchError, SiteBlocked
 from app.scraping.display import virtual_display
 from app.scraping.geocode import USER_AGENT, Geocoder
 from app.settings import Settings
@@ -89,6 +90,7 @@ class SourceResult:
     updated: int = 0
     price_changed: int = 0
     removed: int = 0
+    links_gone: int = 0  # listings the link check found gone (counted on the job of their region)
     error: str | None = None
     complete: bool = False  # every start URL was crawled to its end (removals were judged)
 
@@ -154,10 +156,28 @@ class Progress:
                 self._state["current"] = {
                     "source": source,
                     "region": region,
+                    "phase": "scraping",  # or "checking_links" (see link_check_started)
                     "page": 0,  # list pages loaded so far (of max_pages, a cap, not a forecast)
                     "max_pages": 0,
                     "listings": 0,
                 }
+
+    def link_check_started(self, source: str, total: int) -> None:
+        """The link check of a source begins: `total` listing pages will be opened."""
+        with self._lock:
+            if self._state is not None:
+                self._state["current"] = {
+                    "source": source,
+                    "region": None,  # one check covers every region of the source
+                    "phase": "checking_links",
+                    "links_checked": 0,
+                    "links_total": total,
+                }
+
+    def link_checked(self, checked: int) -> None:
+        with self._lock:
+            if self._state is not None and self._state["current"] is not None:
+                self._state["current"]["links_checked"] = checked
 
     def page(self, page: int, max_pages: int) -> None:
         with self._lock:
@@ -342,6 +362,14 @@ class _Context:
     active: set[str] = field(default_factory=set)  # regions whose events may notify
     region: str | None = None  # region of the (source, region) job being scraped
     details_used: int = 0  # detail pages fetched so far for the current source
+    # Per source: ids of active listings a COMPLETE crawl did not see, the link check's first
+    # candidates. Filled by _scrape_source, used after the source's last job.
+    missing: dict[str, list[int]] = field(default_factory=dict)
+    row_ids: list[int] = field(default_factory=list)  # run_sources row per result.sources entry
+    check_stopped: bool = False  # the user stopped the run during a link check
+    # Listings found in this run's searches. The search says they are alive, so a "gone" verdict
+    # on one is only a strike (two on different days remove it), never an immediate removal.
+    seen_ids: set[int] = field(default_factory=set)
     _rings: dict[str, Ring | None] = field(default_factory=dict)
 
     def ring_for(self, region: str | None) -> Ring | None:
@@ -529,12 +557,14 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
 
     if existing is None:
         event.listing_id = repo.insert_listing(ctx.conn, values)
+        ctx.seen_ids.add(event.listing_id)
         res.new += 1
         if notify:
             ctx.result.new_in_polygon.append(event)
         return
 
     event.listing_id = existing["id"]
+    ctx.seen_ids.add(existing["id"])
     old_price = existing["price"]
     price_differs = values["price"] is not None and values["price"] != old_price
     repo.update_listing(
@@ -544,7 +574,8 @@ def _process_listing(ctx: _Context, source: Source, raw: RawListing, res: Source
         res.updated += 1
     if price_differs and old_price is not None:
         res.price_changed += 1
-        if values["price"] < old_price and notify:
+        # A row the link check removed on two strikes is silent until an alive check restores it.
+        if values["price"] < old_price and notify and not repo.is_strike_removed(existing):
             event.old_price = old_price
             ctx.result.price_drops.append(event)
 
@@ -587,6 +618,10 @@ def _scrape_source(ctx: _Context, source: Source, res: SourceResult) -> None:
     if complete:
         # Scoped to this job's region (None = the whole national crawl): listings of a region
         # that was not searched, e.g. an inactive one, are never judged by this run.
+        # Before the miss counters move: these are the link check's candidates.
+        ctx.missing.setdefault(source.name, []).extend(
+            repo.active_unseen(ctx.conn, source.name, seen, ctx.region)
+        )
         res.removed = repo.register_misses(ctx.conn, source.name, seen, MISS_LIMIT, ctx.region)
 
 
@@ -670,6 +705,138 @@ def _crawl(ctx: _Context, source: Source, res: SourceResult, seen: set[str]) -> 
     return complete, bool(start_urls) and explicit_empty == len(start_urls)
 
 
+# ---- link check ----------------------------------------------------------------------------
+
+
+def _link_targets(ctx: _Context, source: Source) -> list[Any]:
+    """Listings to open for `source`, or [] when it must not be checked now: it was blocked or
+    stopped in this run (a blocked site proves nothing), or no job of it finished ok. First the
+    listings a complete crawl did not see, then the weekly rotation of the longest-unchecked, from
+    the regions this run really scraped."""
+    jobs = [r for r in ctx.result.sources if r.name == source.name]
+    if any(r.status in ("blocked", "stopped") for r in jobs):
+        return []
+    ok = [r for r in jobs if r.status == "ok"]
+    if not ok:
+        return []
+    regions = None if any(r.region is None for r in ok) else {str(r.region) for r in ok}
+    missing = [i for i in ctx.missing.get(source.name, []) if i not in ctx.seen_ids][
+        : max(0, ctx.settings.scrape_link_checks_missing)
+    ]
+    settings = ctx.settings
+    limit = settings.scrape_link_checks
+    if source.name in settings.scrape_headed_sources:  # bot-protected: fewer page loads
+        limit = min(limit, settings.scrape_link_checks_protected)
+    rotation = repo.link_check_rotation(ctx.conn, source.name, regions, set(missing), max(0, limit))
+    return repo.get_link_targets(ctx.conn, missing) + rotation
+
+
+def _load_verdict(ctx: _Context, source: Source, target: Any) -> tuple[str | None, bool]:
+    """One page load: (why the listing is gone, or None; whether the page positively shows it
+    alive). (None, False) is "no verdict". Raises SiteBlocked, and any other failure (timeout,
+    HTTP 500) as it is: the caller gives no verdict for it."""
+    url = target["url"]
+    try:
+        page = ctx.fetcher.fetch(source.name, url)
+        reason = linkcheck.judge(source, url, target["source_id"], page)
+        alive = reason is None and linkcheck.is_alive(source, url, target["source_id"], page)
+        return reason, alive
+    except SiteBlocked:
+        raise
+    except FetchError as exc:
+        reason = linkcheck.gone_from_status(exc.status) if exc.status else None
+        if reason is None:
+            raise
+        return reason, False
+
+
+def _record_gone(ctx: _Context, source: Source, target: Any, reason: str) -> None:
+    repo.mark_link_gone(ctx.conn, target["id"], reason)
+    # The listing may have been found new / cheaper in this very run: nothing to announce now.
+    ctx.result.new_in_polygon = [
+        e for e in ctx.result.new_in_polygon if e.listing_id != target["id"]
+    ]
+    ctx.result.price_drops = [e for e in ctx.result.price_drops if e.listing_id != target["id"]]
+    # Counted on the job of the listing's region (region-agnostic sources have just one job).
+    jobs = [i for i, r in enumerate(ctx.result.sources) if r.name == source.name]
+    index = next((i for i in jobs if ctx.result.sources[i].region == target["region"]), jobs[0])
+    ctx.result.sources[index].links_gone += 1
+
+
+def _strike(ctx: _Context, source: Source, target: Any, reason: str) -> None:
+    """A listing the search showed in this very run was judged gone. Only a hard signal (HTTP
+    404/410, an ended marker) counts, and only as a strike: the second one, from a later day,
+    removes it. A redirect proves too little for a listing the site still lists."""
+    if reason == linkcheck.REDIRECT_REASON:
+        logger.info(
+            "event=link_check_no_verdict site=%s id=%r reason=redirect",
+            source.name, target["source_id"],
+        )  # fmt: skip
+        return
+    strikes = repo.add_link_strike(ctx.conn, target["id"])
+    logger.info(
+        "event=link_strike site=%s id=%r strikes=%d", source.name, target["source_id"], strikes
+    )
+    if strikes >= repo.LINK_STRIKES_TO_REMOVE:
+        _record_gone(ctx, source, target, reason)
+
+
+def _check_links(ctx: _Context, source: Source) -> None:
+    """The link check of one source (see app.scraping.linkcheck for the verdict rules): open each
+    target through the normal fetcher, so rate limit and block detection apply. A block ends the
+    check for the site (verdicts given before it stand); a failed load gives no verdict; the Stop
+    button ends it after the page being loaded."""
+    targets = _link_targets(ctx, source)
+    if not targets:
+        return
+    progress.link_check_started(source.name, len(targets))
+    try:
+        for done, target in enumerate(targets):
+            _check_stop()
+            progress.link_checked(done)
+            if not _on_domain(target["url"], source.domain):
+                logger.warning(
+                    "link check skipped, url not on %s: %r", source.domain, target["url"]
+                )
+                continue
+            try:
+                reason, alive = _load_verdict(ctx, source, target)
+            except SiteBlocked as exc:
+                logger.warning(
+                    "event=link_check_blocked site=%s reason=%r", source.name, exc.reason
+                )
+                return
+            except Exception as exc:  # noqa: BLE001 - one bad page gives no verdict
+                logger.warning(
+                    "event=link_check site=%s id=%r verdict=none reason=%r",
+                    source.name, target["source_id"], _short_error(exc),
+                )  # fmt: skip
+                continue
+            logger.info(
+                "event=link_check site=%s id=%r verdict=%s reason=%r",
+                source.name, target["source_id"],
+                "gone" if reason else "alive" if alive else "none", reason or "",
+            )  # fmt: skip
+            if reason and target["removed_at"]:
+                repo.mark_link_checked(ctx.conn, target["id"])  # already removed: nothing to add
+            elif reason and target["id"] in ctx.seen_ids:
+                _strike(ctx, source, target, reason)
+            elif reason:
+                _record_gone(ctx, source, target, reason)
+            elif alive:
+                repo.mark_link_alive(ctx.conn, target["id"])
+            else:
+                repo.mark_link_checked(ctx.conn, target["id"])  # no verdict: strikes stay
+    except RunStopped:
+        ctx.check_stopped = True
+        logger.info("link check stopped source=%s", source.name)
+    finally:
+        progress.clear_current()
+        for index, res in enumerate(ctx.result.sources):
+            if res.name == source.name and res.links_gone and index < len(ctx.row_ids):
+                repo.set_links_gone(ctx.conn, ctx.row_ids[index], res.links_gone)
+
+
 def _attempt_source(ctx: _Context, source: Source, res: SourceResult) -> str | None:
     """Scrape one source into `res`, turning exceptions into a status. Returns the URL that
     blocked us (for the CAPTCHA flow) when the source ended up blocked."""
@@ -700,6 +867,7 @@ def _record_source(ctx: _Context, run_source_id: int, res: SourceResult) -> None
         price_changed=res.price_changed,
         removed=res.removed,
         error=res.error,
+        links_gone=res.links_gone,
     )
     logger.info(
         "source done source=%s status=%s found=%d new=%d updated=%d price_changed=%d removed=%d",
@@ -880,6 +1048,7 @@ def _run_scrape(
         for source, region in jobs:
             result.sources.append(SourceResult(name=source.name, region=region))
             rows.append(repo.create_run_source(conn, run_id, source.name, region, "pending"))
+        ctx.row_ids = rows
         progress.begin(run_id, len(jobs))
         for index, (source, region) in enumerate(jobs):
             try:
@@ -910,6 +1079,10 @@ def _run_scrape(
                     )
             finally:
                 if last_job[source.name] == index:
+                    try:
+                        _check_links(ctx, source)
+                    except Exception:  # noqa: BLE001 - the check is a bonus, never fails the run
+                        logger.exception("event=link_check_failed site=%s", source.name)
                     _release_browser(fetcher, source.name)
         for entry in parked.values():
             if stop_requested():
@@ -955,8 +1128,8 @@ def _run_scrape(
         except Exception:  # noqa: BLE001 - on failure the alerts go out rather than get lost
             logger.exception("event=ignore_filter_failed")
         statuses = {s.status for s in result.sources}
-        if "stopped" in statuses:
-            result.status = "stopped"  # only when a job really was cut short (or never started)
+        if "stopped" in statuses or ctx.check_stopped:
+            result.status = "stopped"  # only when a job (or a link check) was cut short
         elif statuses <= {"ok"}:
             result.status = "ok"
         elif "ok" in statuses:

@@ -37,7 +37,8 @@
   then the district's. District URLs (verified 2026-12-05 from the sites' own links/markup, one
   load per site): aruodas `kauno-rajone`/`vilniaus-rajone` (owner-confirmed), skelbiu
   `cities=63`/`466` (owner-supplied), kampas `-kauno-rajone`/`-vilniaus-rajone`, rinka
-  `cities[]=22`/`3`. domoplius (no district landing page, only towns) and capital (path slug
+  `cities[]=22`/`3`. kampas district pages are apartments only (house/land district pages are
+  unconfirmed, so none are requested). domoplius (no district landing page, only towns) and capital (path slug
   unknown; only a query filter exists) have NO district URLs: do not guess them. A district
   with no ads of a type is a normal empty search (`NoResults`). No city-versus-district dedupe
   veto: border suburbs are listed inconsistently.
@@ -87,6 +88,35 @@
   representative is chosen among members inside the polygon), with all sources linked. A new
   listing is silenced only on a STRONG link to an older member; a WEAK link is announced as
   "possibly the same as <site>".
+
+## Link check (dead or sold listings)
+- After a source's last job of a run (never when it was blocked or stopped in that run), up to
+  `SCRAPE_LINK_CHECKS_MISSING` (default 40) listings missing from a COMPLETE crawl, then up to
+  `SCRAPE_LINK_CHECKS` (default 20; `SCRAPE_LINK_CHECKS_PROTECTED`, default 5, for the headed
+  bot-protected sources) of the longest-unchecked ones (`link_checked_at` NULL or over 7 days) are
+  opened (listings the run's search showed are included). One page load each, once per run, through
+  the normal fetcher (rate limit, block detection, headed/unautomated). A block ends the check for
+  that site; a timeout/HTTP error gives no verdict.
+- Two-strike rule (owner decision): a listing the search STILL showed in this run gets only a
+  strike (`link_gone_strikes`) from a hard signal (HTTP 404/410, marker, `listing_gone`); a
+  redirect gives it no verdict. The second strike, at least 20 hours after the first (struck
+  listings are due again after 20 hours and go first in the rotation), applies the action below.
+  An alive verdict (positive evidence: normal status, the source's own host, the listing's own
+  page) resets the strikes; a page that proves neither is "no verdict" and only stamps the check. A listing the search did NOT show (missing) is judged by a single
+  check; if a search lists it again, that clears the removal, `gone_reason` and the check-set ignore.
+- A listing removed on two strikes (`link_gone_strikes >= 2`, `gone_reason` set) STAYS removed
+  while searches keep listing it (fields and price history still update, no new-listing or
+  price-drop alert), otherwise a sold-but-still-listed ad would flap forever. The weekly rotation
+  reserves max(1, limit // 5) slots for such rows (due after 7 days, oldest first), so they are
+  never starved by a long queue of due active rows; the first ALIVE page restores it: removal,
+  reason, strikes and the ignore the check set (never a user's) are withdrawn.
+- Gone = HTTP 404/410, a redirect away from the listing (id compared with digit boundaries), or an
+  "ended" marker in `<title>` or the first `<h1>` only (`app/scraping/linkcheck.py`, optional
+  per-source `listing_gone(html, source_id)` / `is_listing_url`; capital reads the
+  `realty-status-*` of an element carrying the listing's own id, unverified on a live ended page).
+  Action: price alerts ignored (if not yet; flagged `link_gone_ignored`), `removed_at`,
+  `gone_reason`. A later search that lists it again clears `removed_at` and `gone_reason`, and
+  withdraws the ignore only if the check set it (a user's own ignore stays).
 
 ## Adding a source (must follow `docs/adding-a-source.md`)
 1. Save 2–3 fixture pages (search results + detail) to `tests/sources/fixtures/<site>/`.

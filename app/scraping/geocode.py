@@ -54,14 +54,16 @@ _ASCII = str.maketrans("ąčęėįšųūžĄČĘĖĮŠŲŪŽ", "aceeisuuzACEEISU
 
 def settlement_centroid(*texts: str | None) -> tuple[float, float] | None:
     """Centre of the first known settlement mentioned in the texts, else the centre of the
-    region (city) they name. Text naming the district of Kaunas/Vilnius ("Garliava, Kauno r.")
-    gets no centre: the city centre would pass a district ad off as a city one."""
+    region (city) they name. An ADDRESS (the first text) naming the district of Kaunas/Vilnius
+    ("Garliava, Kauno r.") gets no centre: the city centre would pass a district ad off as a city
+    one. The other texts (titles) are not judged for it: "Namas Kauno r." in a title says little
+    about where the house stands."""
     haystack = " ".join(t for t in texts if t).translate(_ASCII).lower()
     for stem, point in SETTLEMENT_CENTROIDS:
         if stem in haystack:
             return point
     named = region_of_text(*texts)
-    if named is not None and not names_district(*texts):
+    if named is not None and not names_district(texts[0] if texts else None):
         return REGIONS[named].lat, REGIONS[named].lon
     return None
 

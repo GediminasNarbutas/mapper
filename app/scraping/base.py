@@ -71,3 +71,19 @@ class Source(Protocol):
     # listing only when it has no exact coordinates yet:
     #
     #     def parse_detail(self, html: str, listing: RawListing) -> RawListing: ...
+
+    # Optional, for the link check (app/scraping/linkcheck.py), which opens stored listings to see
+    # whether their page is gone. The generic rules (HTTP 404/410, a redirect away from the
+    # listing, "skelbimas nebegalioja"/"parduota"/... in the title, headings and notices) need
+    # nothing from a source; these two sharpen them for a site that behaves differently:
+    #
+    #     def is_listing_url(self, final_url: str, listing_url: str, source_id: str) -> bool:
+    #         """Is the URL the browser ended on (after redirects) still this listing's page?
+    #         The default accepts the listing's id as a whole number in the path, or the stored
+    #         URL's own path. Define it when neither holds (ids that never appear in URLs and
+    #         canonical URLs that differ from the stored one)."""
+    #
+    #     def listing_gone(self, html: str, source_id: str) -> str | None:
+    #         """A short reason ("sold", "expired") when the site's OWN markup says THIS listing
+    #         (source_id) has ended, else None. Look only at status elements that belong to the
+    #         listing itself (not related-ad cards), never at the description."""

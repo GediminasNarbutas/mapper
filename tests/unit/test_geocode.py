@@ -312,3 +312,9 @@ def test_city_addresses_keep_the_box_rule_only(conn) -> None:
     g = geocoder(conn, Nominatim([far]))
     result = g.resolve(listing(address="Dvaro g., Kaunas", region="kaunas"))
     assert result == (*JONAVA, "geocoded")
+
+
+def test_district_in_the_title_does_not_veto_the_city_centre() -> None:
+    """Only the ADDRESS is judged for "Kauno r.": a title mentioning it proves little."""
+    assert settlement_centroid("Kaunas", "Namas Kauno r.") == KAUNAS_CENTRE
+    assert settlement_centroid("Garliava, Kauno r.", "Butas") is None  # the address still vetoes

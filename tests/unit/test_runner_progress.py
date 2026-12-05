@@ -74,6 +74,7 @@ def test_progress_reports_total_done_current_page_and_listings(settings, conn) -
     assert first["current"] == {
         "source": "one",
         "region": "palanga",
+        "phase": "scraping",
         "page": 0,  # about to load page 1
         "max_pages": settings.max_pages_for("palanga"),
         "listings": 0,

@@ -1428,8 +1428,9 @@ def test_a_delisted_page_is_logged_but_not_snapshotted(tmp_path, caplog, status)
     clock = FakeClock()
     page = FakePage(clock, [("https://x.lt/gone", status, LISTINGS)], reads=["ok"])
     with caplog.at_level("INFO", logger="app.scraping.browser"):
-        with pytest.raises(FetchError, match=f"HTTP {status} for /gone$"):
+        with pytest.raises(FetchError, match=f"HTTP {status} for /gone$") as info:
             _settle_fetcher(tmp_path, page, clock).fetch("aruodas", "https://x.lt/gone")
+    assert info.value.status == status  # the link check judges 404/410 from this
     assert f"status_final={status}" in caplog.text and "outcome=http_error" in caplog.text
     assert not (tmp_path / "debug").exists()
 

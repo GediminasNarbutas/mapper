@@ -187,6 +187,31 @@ class Capital:
             next_url = None
         return list(listings.values()), next_url, len(cards)
 
+    def listing_gone(self, html: str, source_id: str) -> str | None:
+        """Link check: a `realty-status-<x>` class of THIS listing's object ("sold"/"rented" =
+        gone). Cards of related ads (`<a href>`) are ignored, and a status element only counts
+        when it belongs to the listing itself: it, an ancestor or a descendant is `id="item-<id>"`
+        or links to `...-p<id>`. UNVERIFIED on a live ended detail page (the saved detail pages
+        are trimmed and show no status class), so without that id match the answer is None."""
+        soup = BeautifulSoup(html, "html.parser")
+        own_id = f"item-{source_id}"
+        own_link = re.compile(rf"-p{re.escape(source_id)}(?!\d)")
+        for tag in soup.find_all(class_=re.compile(r"^realty-status-")):
+            if tag.name == "a" and tag.get("href"):
+                continue
+            scope = [tag, *tag.parents]
+            mine = any(t.get("id") == own_id for t in scope if hasattr(t, "get"))
+            mine = mine or tag.find(id=own_id) is not None
+            mine = mine or tag.find("a", href=own_link) is not None
+            if not mine:
+                continue
+            for css in tag.get("class", []):
+                state = css.removeprefix("realty-status-")
+                if css.startswith("realty-status-") and state in _UNAVAILABLE:
+                    return f"status: {state}"
+            return None
+        return None
+
     def parse_detail(self, html: str, listing: RawListing) -> RawListing:
         """Add the coordinates from the detail page's map script."""
         match = _POINT.search(html)

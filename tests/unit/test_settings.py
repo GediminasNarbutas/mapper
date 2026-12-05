@@ -156,3 +156,12 @@ def test_unautomated_sources_empty_string_means_none() -> None:
 def test_unautomated_sources_custom_list_is_trimmed_and_lowercased() -> None:
     env = {**GOOD, "SCRAPE_UNAUTOMATED_SOURCES": " Aruodas , skelbiu ,"}
     assert load_settings(env).scrape_unautomated_sources == ("aruodas", "skelbiu")
+
+
+def test_link_check_limits_default_and_override() -> None:
+    default = load_settings(GOOD)
+    assert (default.scrape_link_checks, default.scrape_link_checks_missing) == (20, 40)
+    custom = load_settings({**GOOD, "SCRAPE_LINK_CHECKS": "5", "SCRAPE_LINK_CHECKS_MISSING": "0"})
+    assert (custom.scrape_link_checks, custom.scrape_link_checks_missing) == (5, 0)
+    with pytest.raises(SettingsError):
+        load_settings({**GOOD, "SCRAPE_LINK_CHECKS": "many"})

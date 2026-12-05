@@ -32,10 +32,11 @@ def test_migrations_are_idempotent(tmp_path: Path) -> None:
         "006_area_default_unique.sql",
         "007_dedupe_overrides.sql",
         "008_manual_location.sql",
+        "009_link_check.sql",
     ]
     assert migrate(conn) == []  # second run applies nothing
     assert TABLES <= table_names(conn)
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 9
 
 
 def test_connection_pragmas(tmp_path: Path) -> None:
@@ -92,6 +93,7 @@ def test_005_backfills_existing_rows_to_palanga(tmp_path: Path) -> None:
         "006_area_default_unique.sql",
         "007_dedupe_overrides.sql",
         "008_manual_location.sql",
+        "009_link_check.sql",
     ]
 
     assert conn.execute("SELECT region FROM listings").fetchone()[0] == "palanga"
@@ -130,6 +132,7 @@ def test_006_repairs_duplicate_defaults_keeping_the_newest_then_enforces_uniquen
         "006_area_default_unique.sql",
         "007_dedupe_overrides.sql",
         "008_manual_location.sql",
+        "009_link_check.sql",
     ]
     rows = conn.execute("SELECT id, region, is_default FROM areas ORDER BY id").fetchall()
     assert [(r[1], r[2]) for r in rows] == [

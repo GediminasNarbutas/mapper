@@ -23,6 +23,8 @@ def settings(tmp_path: Path) -> Settings:
         scheduler_enabled=False,  # tests must never start the cron thread
         allowed_hosts=("testserver", "127.0.0.1", "localhost"),
         captcha_solve_enabled=False,  # tests of the solve flow opt in explicitly
+        scrape_link_checks=0,  # link-check tests opt in (they count the fetcher's page loads)
+        scrape_link_checks_missing=0,
     )
 
 

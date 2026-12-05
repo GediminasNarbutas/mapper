@@ -89,7 +89,7 @@ REGION_KEYS = tuple(REGIONS)
 # A place name followed by one of these is a street or a district, not the town itself:
 # "Klaipėdos pl." (a street in Palanga), "Klaipėdos r." (Klaipėda district). The exception is the
 # district of a region that has one (see `Region.district_stems`): "Kauno r." is Kaunas.
-_DISTRICT_NEXT = {"r", "raj", "rajonas", "rajono", "rajone"}
+_DISTRICT_NEXT = {"r", "rj", "raj", "rajonas", "rajono", "rajone"}
 _NOT_TOWN_NEXT = _DISTRICT_NEXT | {
     "g", "pl", "pr", "al", "gatve", "plentas", "prospektas", "aleja", "skg", "kel", "tak",
     "sav", "savivaldybe", "savivaldybes", "apskr", "apskritis", "apskrities",

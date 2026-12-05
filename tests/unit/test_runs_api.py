@@ -101,7 +101,15 @@ def test_latest_returns_run_with_per_source_rows(client, auth) -> None:
     (source,) = body["sources"]
     assert source["source"] == "domoplius" and source["status"] == "blocked"
     assert source["blocked"] == 1 and source["error"] == "HTTP 403"
-    assert {"found", "new_count", "updated", "price_changed", "removed"} <= source.keys()
+    assert {
+        "found",
+        "new_count",
+        "updated",
+        "price_changed",
+        "removed",
+        "links_gone",
+    } <= source.keys()
+    assert source["links_gone"] == 0
 
 
 def test_list_is_newest_first_and_respects_limit(client, auth) -> None:
@@ -279,6 +287,7 @@ def test_latest_reports_progress_while_running(client, auth, gate) -> None:
             "current": {
                 "source": "domoplius",
                 "region": "palanga",
+                "phase": "scraping",
                 "page": 2,
                 "max_pages": 20,
                 "listings": 37,
@@ -293,3 +302,32 @@ def test_latest_reports_progress_while_running(client, auth, gate) -> None:
         runner.progress.end()
         gate["release"].set()
         wait_idle()
+
+
+def test_links_gone_count_is_in_the_run_summary(client, auth) -> None:
+    run_id = add_run(client)
+    conn = client.app.state.db
+    repo.set_links_gone(conn, conn.execute("SELECT MAX(id) FROM run_sources").fetchone()[0], 4)
+    body = client.get("/api/runs/latest", auth=auth).json()
+    assert body["id"] == run_id and body["sources"][0]["links_gone"] == 4
+    assert client.get("/api/runs", auth=auth).json()[0]["sources"][0]["links_gone"] == 4
+
+
+def test_progress_exposes_the_checking_links_phase(client, auth) -> None:
+    run_id = add_run(client)
+    runner._run_lock.acquire()
+    runner.progress.begin(run_id, 1)
+    runner.progress.link_check_started("domoplius", 7)
+    runner.progress.link_checked(3)
+    try:
+        current = client.get("/api/runs/latest", auth=auth).json()["progress"]["current"]
+        assert current == {
+            "source": "domoplius",
+            "region": None,
+            "phase": "checking_links",
+            "links_checked": 3,
+            "links_total": 7,
+        }
+    finally:
+        runner.progress.end()
+        runner._run_lock.release()

@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 _area_write_lock = threading.Lock()
@@ -298,12 +298,13 @@ def finish_run_source(
     price_changed: int,
     removed: int,
     error: str | None,
+    links_gone: int = 0,
 ) -> None:
     with conn:
         conn.execute(
             "UPDATE run_sources SET status = ?, found = ?, new_count = ?, updated = ?,"
-            " price_changed = ?, removed = ?, blocked = ?, error = ?, finished_at = ?"
-            " WHERE id = ?",
+            " price_changed = ?, removed = ?, blocked = ?, error = ?, finished_at = ?,"
+            " links_gone = ? WHERE id = ?",
             (
                 status,
                 found,
@@ -314,6 +315,7 @@ def finish_run_source(
                 1 if status == "blocked" else 0,
                 error,
                 _now(),
+                links_gone,
                 run_source_id,
             ),
         )
@@ -342,7 +344,8 @@ def list_runs(
     for run in runs:
         sources = conn.execute(
             "SELECT source, region, status, found, new_count, updated, price_changed, removed,"
-            " blocked, error, started_at, finished_at FROM run_sources WHERE run_id = ?"
+            " links_gone, blocked, error, started_at, finished_at FROM run_sources"
+            " WHERE run_id = ?"
             " ORDER BY id",
             (run["id"],),
         ).fetchall()
@@ -356,7 +359,8 @@ LISTING_COLUMNS = (
     "id, source, source_id, url, title, type, price, area_m2, plot_ares, rooms, address,"
     " lat, lon, geo_precision, thumbnail_path, first_seen, last_seen, removed_at,"
     " missed_runs, in_polygon, detail_fetched_at, region, location_manual_at, manual_address,"
-    " scraped_lat, scraped_lon, scraped_geo_precision"
+    " scraped_lat, scraped_lon, scraped_geo_precision, group_id, price_alerts_ignored_at,"
+    " gone_reason, link_checked_at, link_gone_strikes"
 )
 
 
@@ -416,7 +420,29 @@ def update_listing(
             " in_polygon = CASE WHEN location_manual_at IS NULL OR :was_manual"
             " THEN :in_polygon ELSE in_polygon END,"
             " detail_fetched_at = :detail_fetched_at, region = :region, last_seen = :now,"
-            " missed_runs = 0, removed_at = NULL WHERE id = :id",
+            " missed_runs = 0,"
+            # Seen in a search again: the ad is back (or the check was wrong). Withdraw the
+            # removal and the link-check verdict, including the ignore the check set itself
+            # (never one the user set), and start the strikes afresh; a plain refresh of a listed
+            # row keeps its strikes (they span several runs). EXCEPT a strike-removed row: the
+            # search listed it all along, so only an alive link check may restore it.
+            " removed_at = CASE WHEN "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN removed_at ELSE NULL END,"
+            " link_gone_strikes = CASE WHEN removed_at IS NOT NULL AND NOT "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN 0 ELSE link_gone_strikes END,"
+            " price_alerts_ignored_at = CASE WHEN link_gone_ignored = 1 AND NOT "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN NULL ELSE price_alerts_ignored_at END,"
+            " link_gone_ignored = CASE WHEN "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN link_gone_ignored"
+            " ELSE 0 END,"
+            " gone_reason = CASE WHEN "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN gone_reason ELSE NULL END"
+            " WHERE id = :id",
             {
                 "detail_fetched_at": None,
                 "region": "palanga",
@@ -472,6 +498,196 @@ def register_misses(
                     "UPDATE listings SET missed_runs = ? WHERE id = ?", (missed, row["id"])
                 )
     return removed
+
+
+# ---- link check (C1) -----------------------------------------------------------------------
+# Is a stored listing's page still there? The runner opens a few per source and run; these are
+# the queries behind it. A listing is "checked" when its page was opened, whatever the verdict.
+
+LINK_RECHECK_DAYS = 7
+# A listing with a strike (one "gone" verdict while the search still showed it) is looked at again
+# after this long, and a second strike needs at least this gap to the first.
+LINK_STRIKE_GAP_HOURS = 20
+LINK_STRIKES_TO_REMOVE = 2
+# A row the link check removed on two strikes while searches kept listing it. Such a removal is
+# not undone by the search (that would remove and restore it forever); only a later check that
+# finds the page ALIVE restores it. Removals by a single check or by misses are undone by a search.
+# SQL conditions below repeat this test literally (never built from strings):
+# link_gone_strikes >= 2 AND gone_reason IS NOT NULL AND removed_at IS NOT NULL
+
+
+def is_strike_removed(row: Any) -> bool:
+    """Python twin of the SQL test "strike removed" for a row read with LISTING_COLUMNS."""
+    return bool(
+        row["link_gone_strikes"] >= LINK_STRIKES_TO_REMOVE
+        and row["gone_reason"]
+        and row["removed_at"]
+    )
+
+
+def _ago(**delta: float) -> str:
+    return (datetime.now(UTC) - timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def active_unseen(
+    conn: sqlite3.Connection, source: str, seen_ids: set[str], region: str | None
+) -> list[int]:
+    """Ids of active listings of the job (source, region; None = every region) that a complete
+    crawl did not see: the first candidates for the link check. Rows with the fewest misses
+    first: those at the miss limit are about to be removed by the ordinary rule anyway, so the
+    capped budget goes to the ones whose fate is still open."""
+    if region is None:
+        rows = conn.execute(
+            "SELECT id, source_id FROM listings WHERE source = ? AND removed_at IS NULL"
+            " ORDER BY missed_runs, last_seen DESC, id",
+            (source,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, source_id FROM listings WHERE source = ? AND region = ?"
+            " AND removed_at IS NULL ORDER BY missed_runs, last_seen DESC, id",
+            (source, region),
+        ).fetchall()
+    return [r["id"] for r in rows if r["source_id"] not in seen_ids]
+
+
+def link_check_rotation(
+    conn: sqlite3.Connection,
+    source: str,
+    regions: set[str] | None,
+    exclude: set[int],
+    limit: int,
+) -> list[sqlite3.Row]:
+    """Up to `limit` listings of the source for the weekly rotation. `regions` are the regions
+    scraped in this run (None = region-agnostic source: every row, even without a region);
+    `exclude` are ids already queued.
+
+    Slots are reserved first, so a long queue of due listings cannot starve them: max(1,
+    limit // 5) go to rows the check removed on two strikes (checked over LINK_RECHECK_DAYS ago,
+    oldest first; only an alive page restores them). The rest go to active listings never
+    checked or not within LINK_RECHECK_DAYS, struck ones first (due again after
+    LINK_STRIKE_GAP_HOURS), then never-checked, then the longest-unchecked."""
+    if limit <= 0 or (regions is not None and not regions):
+        return []
+    region_sql, region_params = "", []
+    if regions is not None:
+        region_sql = " AND region IN (" + ",".join("?" * len(regions)) + ")"
+        region_params = sorted(regions)
+    weekly = _ago(days=LINK_RECHECK_DAYS)
+    removed = conn.execute(
+        "SELECT id, source_id, url, region, removed_at FROM listings WHERE source = ?"  # noqa: S608
+        " AND link_gone_strikes >= 2 AND gone_reason IS NOT NULL AND removed_at IS NOT NULL"
+        " AND (link_checked_at IS NULL OR link_checked_at < ?)"
+        + region_sql
+        + " ORDER BY link_checked_at IS NOT NULL, link_checked_at, id",
+        [source, weekly, *region_params],
+    ).fetchall()
+    removed = [r for r in removed if r["id"] not in exclude][: max(1, limit // 5)]
+    active = conn.execute(
+        "SELECT id, source_id, url, region, removed_at FROM listings WHERE source = ?"  # noqa: S608
+        " AND removed_at IS NULL AND (link_checked_at IS NULL OR link_checked_at < ?"
+        " OR (link_gone_strikes > 0 AND link_checked_at < ?))"
+        + region_sql
+        + " ORDER BY link_gone_strikes = 0, link_checked_at IS NOT NULL, link_checked_at, id",
+        [source, weekly, _ago(hours=LINK_STRIKE_GAP_HOURS), *region_params],
+    ).fetchall()
+    active = [r for r in active if r["id"] not in exclude]
+    return (removed + active[: max(0, limit - len(removed))])[:limit]
+
+
+def get_link_targets(conn: sqlite3.Connection, listing_ids: list[int]) -> list[sqlite3.Row]:
+    """What the check needs to open each listing (id, source_id, url, region), in the order of
+    `listing_ids`; ids that no longer exist are left out."""
+    if not listing_ids:
+        return []
+    rows = conn.execute(
+        "SELECT id, source_id, url, region, removed_at FROM listings WHERE id IN ("  # noqa: S608
+        + ",".join("?" * len(listing_ids))
+        + ")",
+        listing_ids,
+    ).fetchall()
+    by_id = {r["id"]: r for r in rows}
+    return [by_id[i] for i in listing_ids if i in by_id]
+
+
+def mark_link_gone(conn: sqlite3.Connection, listing_id: int, reason: str) -> None:
+    """The check found the page gone: ignore price alerts (keeping an older stamp), mark the
+    listing removed (keeping an earlier removal time) and say why. A later search that lists it
+    again clears removed_at as for any listing; the ignore stays."""
+    now = _now()
+    with conn:
+        conn.execute(
+            # link_gone_ignored (read before the stamp changes) records that the check, not the
+            # user, muted the listing; a stamp that already exists keeps its owner.
+            "UPDATE listings SET link_gone_ignored = CASE WHEN price_alerts_ignored_at IS NULL"
+            " THEN 1 ELSE link_gone_ignored END,"
+            " price_alerts_ignored_at = COALESCE(price_alerts_ignored_at, ?),"
+            " removed_at = COALESCE(removed_at, ?), gone_reason = ?, link_checked_at = ?"
+            " WHERE id = ?",
+            (now, now, reason, now, listing_id),
+        )
+
+
+def add_link_strike(conn: sqlite3.Connection, listing_id: int) -> int:
+    """A listing the search still shows was judged gone: count one strike and return the total.
+    Not counted (the current total is returned) when the previous check is less than
+    LINK_STRIKE_GAP_HOURS old and already carries a strike, so two strikes never come from one
+    day."""
+    with conn:
+        row = conn.execute(
+            "SELECT link_gone_strikes, link_checked_at FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if row is None:
+            return 0
+        strikes = row["link_gone_strikes"]
+        if (
+            strikes > 0
+            and row["link_checked_at"]
+            and row["link_checked_at"] >= _ago(hours=LINK_STRIKE_GAP_HOURS)
+        ):
+            return int(strikes)
+        conn.execute(
+            "UPDATE listings SET link_gone_strikes = ?, link_checked_at = ? WHERE id = ?",
+            (strikes + 1, _now(), listing_id),
+        )
+    return int(strikes + 1)
+
+
+def set_links_gone(conn: sqlite3.Connection, run_source_id: int, count: int) -> None:
+    """The link check ran after the job was recorded: add its count to the job's row."""
+    with conn:
+        conn.execute("UPDATE run_sources SET links_gone = ? WHERE id = ?", (count, run_source_id))
+
+
+def mark_link_alive(conn: sqlite3.Connection, listing_id: int) -> None:
+    """The page answers: stamp the check and reset the strikes. A row the check had removed on
+    two strikes is restored (removal, reason and the ignore the check set are withdrawn)."""
+    with conn:
+        conn.execute(
+            "UPDATE listings SET link_checked_at = ?,"
+            " removed_at = CASE WHEN "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN NULL ELSE removed_at END,"
+            " price_alerts_ignored_at = CASE WHEN "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) AND link_gone_ignored = 1"
+            " THEN NULL ELSE price_alerts_ignored_at END,"
+            " link_gone_ignored = CASE WHEN "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN 0"
+            " ELSE link_gone_ignored END,"
+            " gone_reason = CASE WHEN "
+            "(link_gone_strikes >= 2 AND gone_reason IS NOT NULL"
+            " AND removed_at IS NOT NULL) THEN NULL ELSE gone_reason END,"
+            " link_gone_strikes = 0 WHERE id = ?",
+            (_now(), listing_id),
+        )
+
+
+def mark_link_checked(conn: sqlite3.Connection, listing_id: int) -> None:
+    """Stamp a check that changes nothing (a removed row whose page is still gone)."""
+    with conn:
+        conn.execute("UPDATE listings SET link_checked_at = ? WHERE id = ?", (_now(), listing_id))
 
 
 def recompute_in_polygon(
@@ -925,6 +1141,7 @@ _UI_COLUMNS = (
     "l.id, l.source, l.url, l.title, l.type, l.price, l.area_m2, l.plot_ares, l.rooms,"  # noqa: S608 - constant fragments only
     " l.address, l.lat, l.lon, l.geo_precision, l.thumbnail_path, l.first_seen, l.last_seen,"
     " l.removed_at, l.group_id, l.region, l.location_manual_at, l.manual_address,"
+    " l.gone_reason, l.link_checked_at,"
     " " + _IGNORED_SQL + " AS price_alerts_ignored,"
     " (SELECT ph.price FROM price_history ph WHERE ph.listing_id = l.id AND ph.price != l.price"
     "  ORDER BY ph.id DESC LIMIT 1) AS previous_price"
@@ -1067,13 +1284,15 @@ def set_price_alerts_ignored(conn: sqlite3.Connection, listing_id: int, ignored:
         group_id = row["group_id"]
         if ignored:
             conn.execute(
-                "UPDATE listings SET price_alerts_ignored_at = COALESCE(price_alerts_ignored_at, ?)"
-                " WHERE id = ? OR (? IS NOT NULL AND group_id = ? AND removed_at IS NULL)",
+                "UPDATE listings SET"
+                " price_alerts_ignored_at = COALESCE(price_alerts_ignored_at, ?),"
+                " link_gone_ignored = 0 WHERE id = ?"
+                " OR (? IS NOT NULL AND group_id = ? AND removed_at IS NULL)",
                 (_now(), listing_id, group_id, group_id),
             )
         else:
             conn.execute(
-                "UPDATE listings SET price_alerts_ignored_at = NULL"
+                "UPDATE listings SET price_alerts_ignored_at = NULL, link_gone_ignored = 0"
                 " WHERE id = ? OR (? IS NOT NULL AND group_id = ?)",
                 (listing_id, group_id, group_id),
             )

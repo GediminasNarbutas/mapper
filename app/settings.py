@@ -119,6 +119,13 @@ class Settings:
     # higher cap to be crawled to its end, which is what makes removal tracking possible.
     scrape_max_pages_regions: tuple[tuple[str, int], ...] = ()
     scrape_max_details: int = 100
+    # Link check (does a stored listing's page still exist?), per source and run: how many of the
+    # longest-unchecked listings to open (rotation), and the cap on listings that were missing
+    # from this run's search results. 0 switches the respective part off.
+    scrape_link_checks: int = 20
+    scrape_link_checks_missing: int = 40
+    # Rotation size for the bot-protected (headed) sources, which are touchier about page loads.
+    scrape_link_checks_protected: int = 5
     captcha_timeout_min: int = 30
     # M5: manual CAPTCHA solving (headed browser + on-demand virtual display).
     captcha_solve_enabled: bool = True
@@ -297,6 +304,9 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         scrape_max_pages=int_setting("SCRAPE_MAX_PAGES", 20),
         scrape_max_pages_regions=tuple(region_caps),
         scrape_max_details=int_setting("SCRAPE_MAX_DETAILS", 100),
+        scrape_link_checks=int_setting("SCRAPE_LINK_CHECKS", 20),
+        scrape_link_checks_missing=int_setting("SCRAPE_LINK_CHECKS_MISSING", 40),
+        scrape_link_checks_protected=int_setting("SCRAPE_LINK_CHECKS_PROTECTED", 5),
         captcha_timeout_min=captcha_timeout,
         captcha_solve_enabled=bool_setting("CAPTCHA_SOLVE_ENABLED", True),
         public_base_url=public_base_url,

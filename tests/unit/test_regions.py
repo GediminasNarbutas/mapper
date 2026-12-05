@@ -56,6 +56,8 @@ def test_keys_and_aliases() -> None:
         ("Dvaro g., Garliava, Kauno r. sav.", "kaunas"),
         ("Kauno rajono sav.", "kaunas"),
         ("Kauno raj.", "kaunas"),
+        ("Kauno rj.", "kaunas"),  # another common abbreviation
+        ("Klaipėdos rj.", None),
         ("Nemenčinė, Vilniaus r.", "vilnius"),
         ("Vilniaus rajonas", "vilnius"),
         ("Kauno g., Vilnius", "vilnius"),  # a street named after Kaunas, in Vilnius

@@ -143,7 +143,12 @@ def detect_block(status: int, html: str) -> str | None:
 
 class FetchError(RuntimeError):
     """A page could not be read (HTTP error, never settled, browser error). The message is short
-    (it lands in run_sources.error) and names the debug snapshot, which has the details."""
+    (it lands in run_sources.error) and names the debug snapshot, which has the details.
+    `status` is the HTTP status when the failure was one (the link check reads 404/410 from it)."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class _NotSettled(Exception):
@@ -981,7 +986,9 @@ class BrowserFetcher:
                 raise SiteBlocked(reason + _snap_note(snap), url=page.url)
             if status >= 400:
                 # Short URL: the snapshot path must survive run_sources.error's 300 characters.
-                raise FetchError(f"HTTP {status} for {_short_url(url)}{_snap_note(snap)}")
+                raise FetchError(
+                    f"HTTP {status} for {_short_url(url)}{_snap_note(snap)}", status=status
+                )
             return FetchedPage(url=page.url, status=status, html=html)
 
     # ---- debugging aids --------------------------------------------------------------------
