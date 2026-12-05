@@ -61,7 +61,9 @@ def test_capital_urls() -> None:
         f"{root}/kauno-m-sav/kaunas/namai",
         f"{root}/kauno-m-sav/kaunas/kotedzai",
         f"{root}/kauno-m-sav/kaunas/sklypai",
-        f"{root}/butai/kauno-r-sav",  # Kauno r. apartments, loaded live 2026-12-05
+        f"{root}/butai/kauno-r-sav",  # Kauno r. pages, all loaded live 2026-12-05
+        f"{root}/kauno-r-sav/namai",
+        f"{root}/kauno-r-sav/sklypai",
     ]
     assert urls("capital", "palanga")[0] == f"{root}/palangos-m-sav/palanga/butai"
     assert urls("capital", "vilnius")[0] == f"{root}/vilniaus-m-sav/vilnius/butai"
@@ -267,7 +269,7 @@ def test_district_urls_follow_the_city_urls() -> None:
         f"https://www.kampas.lt/{c}-vilniaus-rajone" for c in ("butai", "namai", "sklypai")
     ]
     capital_root = "https://www.capital.lt/lt/nekilnojamas-turtas/pirkti"
-    assert urls("capital", "kaunas")[-1:] == [f"{capital_root}/butai/kauno-r-sav"]  # city first
+    assert urls("capital", "kaunas")[-3] == f"{capital_root}/butai/kauno-r-sav"  # city first
 
 
 @pytest.mark.parametrize("name", ["aruodas", "skelbiu", "kampas", "rinka"])
@@ -288,13 +290,13 @@ def test_domoplius_has_no_district_url() -> None:
     assert len(urls("domoplius", "kaunas")) == 3
 
 
-def test_capital_district_url_only_for_the_verified_page() -> None:
-    """Only Kauno r. apartments were loaded live (2026-12-05); the other district pages follow
-    the same pattern but are not requested until a live check confirms them."""
-    kaunas = urls("capital", "kaunas")
-    assert len(kaunas) == 5 and [u for u in kaunas if "r-sav" in u] == [kaunas[-1]]
-    assert not any("r-sav" in u for u in urls("capital", "vilnius"))
-    assert len(urls("capital", "vilnius")) == 4
+def test_capital_district_urls_for_kaunas_and_vilnius_only() -> None:
+    """All six pages were loaded live (2026-12-05); no cottage district page is requested."""
+    root = "https://www.capital.lt/lt/nekilnojamas-turtas/pirkti"
+    assert urls("capital", "vilnius")[-3:] == [
+        f"{root}/vilniaus-r-sav/{c}" for c in ("butai", "namai", "sklypai")
+    ]
+    assert len(urls("capital", "vilnius")) == len(urls("capital", "kaunas")) == 7
     assert len(urls("capital", "palanga")) == 4
 
 

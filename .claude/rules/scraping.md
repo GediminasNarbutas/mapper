@@ -39,10 +39,9 @@
   `cities=63`/`466` (owner-supplied), kampas `-kauno-rajone`/`-vilniaus-rajone`, rinka
   `cities[]=22`/`3`. kampas also has `/namai-` and `/sklypai-` `kauno-rajone` (each page loaded
   once, 2026-12-05; the `vilniaus-rajone` links were seen on those pages but not loaded). capital
-  has the district as `.../pirkti/butai/kauno-r-sav` (reached via the site's own search form URL
-  with `locations_1[]=63`, loaded once 2026-12-05; ids Kauno r. 63, Vilniaus r. 462): only that
-  Kauno r. apartments page is requested, the other capital district pages (houses, land, Vilniaus
-  r.) are unverified and not requested. domoplius (no district landing page, only towns) has NO
+  has all three categories for both districts (each loaded once, 2026-12-05):
+  `.../pirkti/butai/kauno-r-sav`, `.../pirkti/kauno-r-sav/{namai,sklypai}` and
+  `.../pirkti/vilniaus-r-sav/{butai,namai,sklypai}`; no cottage district page is requested. domoplius (no district landing page, only towns) has NO
   district URLs: do not guess them. A district
   with no ads of a type is a normal empty search (`NoResults`). No city-versus-district dedupe
   veto: border suburbs are listed inconsistently.
@@ -119,8 +118,8 @@
   reason, strikes and the ignore the check set (never a user's) are withdrawn.
 - Gone = HTTP 404/410, a redirect away from the listing (id compared with digit boundaries), or an
   "ended" marker in `<title>` or the first `<h1>` only (`app/scraping/linkcheck.py`, optional
-  per-source `listing_gone(html, source_id)` / `is_listing_url`; capital reads the
-  `realty-status-*` of an element carrying the listing's own id, unverified on a live ended page).
+  per-source `listing_gone(html, source_id)` / `is_listing_url`; capital reads the "Statusas"
+  info row and the sold photo sticker, outside the related-ad block; read from a live sold page).
   Action: price alerts ignored (if not yet; flagged `link_gone_ignored`), `removed_at`,
   `gone_reason`. A later search that lists it again clears `removed_at` and `gone_reason`, and
   withdraws the ignore only if the check set it (a user's own ignore stays).

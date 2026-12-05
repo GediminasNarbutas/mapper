@@ -190,9 +190,9 @@ compromise; the LAN-only exposure and the read-only container remain the primary
 Either in the UI: **Docker** tab -> Compose -> **Add New Stack** -> name `mapper`, then open the
 stack's gear icon -> **Edit Stack** -> **Compose File** and enter
 `/mnt/user/appdata/mapper-src/docker-compose.yml` as the project directory
-(Compose Manager versions differ; if in doubt use SSH), then **Compose Up**. Note: the button
-builds without a version, so the image shows `unknown` (and the app logs a warning). Use SSH and
-`bash scripts/build.sh` when you want the version recorded.
+(Compose Manager versions differ; if in doubt use SSH), then **Compose Up**. The button records
+the version too, as long as the folder is a git checkout; only the image labels and the extra
+`mapper:<version>` tag need `bash scripts/build.sh`.
 
 Or over SSH, which is the most predictable:
 
@@ -273,13 +273,14 @@ bash scripts/build.sh          # prints "Building mapper <version>" and, at the 
 docker image prune -f        # drop the superseded image layers
 ```
 
-The version (git describe, commit, build time) is in the image labels, an extra image tag
-(`docker images mapper`; compose itself runs `mapper:local`), `docker compose logs app | grep
-event=startup`, and the UI under **Scrape now**. It is not on `/health`. A plain
-`docker compose up -d --build` still works but shows `unknown` (and logs a warning); an SMB copy
-without `.git`, or a git that refuses the folder (`dubious ownership`: run
-`git config --global --add safe.directory "$PWD"`), also builds as `unknown`. The running app reads
-the version from a file inside the image, so `.env` cannot change it.
+The version (git describe, commit, build time) is shown in `docker compose logs app | grep
+event=startup` and in the UI under **Scrape now**; it is not on `/health`. Any build from a git
+checkout records it, including a plain `docker compose up -d --build`. `bash scripts/build.sh`
+also sets the image labels and the extra tag `mapper:<version>` (`docker images mapper`; compose
+itself runs `mapper:local`). An SMB copy without `.git` builds as `unknown` (and logs a warning).
+The running app reads the version from a file inside the image, so `.env` cannot change it.
+Because the version comes from `.git`, `up -d --build` recreates the container after any git change
+(even a bare `git fetch`), so do not run it while a scrape is going.
 
 (SMB install: copy the new files over the old ones, then the last two commands.) Database
 migrations run automatically at startup. Check `docker compose ps` and `/health` afterwards.
@@ -346,7 +347,7 @@ worker (no `--workers`), so more CPU cores mostly help Chromium.
 | `page has no results list` / `no #adsBlock` / `markup changed` (job `failed`) | The parser did not recognise the page: the site changed its layout, served a block page, or showed a "no results" page for a region with zero ads in a category (rinka's is handled; aruodas's may not be yet). The page is saved as `DATA_PATH/debug/<site>/<UTC time>-parse-error.html` with a `.json` sidecar (site, requested and final URL, error, region, time); the error in the UI ends with `snapshot debug/<site>/…html`, and the log has `event=parse_failed site= url= error= snapshot=`. Open the HTML in a browser (or grep it for the results container); a block page means the CAPTCHA flow, a "nothing found" notice means the parser needs to learn that page. The newest 20 per site are kept. |
 | `page kept navigating for N s (… navigations: 403 /a -> 200 /b …)` | The page kept reloading or redirecting by itself for the whole settle budget (15 s, 8 reads after the page load), e.g. a challenge page in a reload loop. Earlier versions failed on this with `Page.content: Unable to retrieve content because the page is navigating`; now the app waits for the site's own redirects and judges the final document. If the last document was a 403/429/503 the source counts as blocked, so the CAPTCHA flow can open it. Otherwise, open the named snapshot (`.json` `navigation_events` lists each hop with its time). |
 | CAPTCHA window fails with `could not attach to Chromium (2 attempts, 30 s limit each)` | Chromium started and answered on its DevTools HTTP port, but Playwright's CDP attach hung or failed twice (fresh process each time). Look for `event=cdp_connect_failed` in `docker compose logs app` (one line per attempt: `alive`, the open `targets`, the full Playwright `error`). The same evidence is in `DATA_PATH/debug/<site>/cdp/<UTC time>-cdp-connect-<attempt>.json` (port, attempt, Chromium version, target list from `/json/list`, alive/exit code, full error, Chromium argv) and the matching `.log` (Chromium's own output); the newest 20 are kept (in their own `cdp/` folder, so page snapshots never prune them). The error shown in the UI names that file. |
-| No Discord message | `docker compose logs app | grep notify`. With an empty webhook the log says so (`event=notify_skipped`). A wrong URL is logged as a failed post, without the URL. |
+| No Discord message | `docker compose logs app \| grep notify`. With an empty webhook the log says so (`event=notify_skipped`). A wrong URL is logged as a failed post, without the URL. |
 | Where are the logs? | `docker compose logs app` (stdout), and rotating files in `DATA_PATH/logs/` (5 x 1 MB). `LOG_LEVEL=DEBUG` in `.env` for more. |
 | Map tiles are grey | Your browser cannot reach `tile.openstreetmap.org`. Tiles are fetched by the browser, not the server. |
 

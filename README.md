@@ -87,11 +87,11 @@ cp .env.example .env        # set APP_USER and APP_PASSWORD (12+ characters)
 bash scripts/build.sh       # = docker compose up -d --build, with the git version baked in
 ```
 
-`bash scripts/build.sh` prints which version it builds and which one is running afterwards; the
-same version is in the image labels, an extra image tag (`mapper:<version>`; compose itself runs
-`mapper:local`), the startup log and the UI (side panel, under **Scrape now**). Plain
-`docker compose up -d --build` still works, but the build then shows `unknown` and the app logs a
-warning. On Windows run it from Git Bash.
+The version is shown in the startup log and the UI (side panel, under **Scrape now**). A plain
+`docker compose up -d --build` from a git checkout records it too; `bash scripts/build.sh`
+additionally prints it, sets the image labels and adds the tag `mapper:<version>` (compose itself
+runs `mapper:local`). Only a copy without `.git` builds as `unknown` (and the app logs a warning).
+On Windows run the script from Git Bash.
 
 Open <http://127.0.0.1:8080> (set `APP_PORT` in `.env` if 8080 is taken), log in, click **Scrape
 now**. For local development without Docker:
@@ -157,11 +157,11 @@ uv run pytest
 | domoplius.lt | working | all regions (city path slugs); no district pages (the site only has towns) |
 | pajuriobustai.lt | working | Palanga only; address from the detail page; no coordinates exist (geocoded) |
 | kurortont.lt | working | Palanga only; sold cards skipped; geocoded |
-| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown); district: Kauno r. apartments only (other district pages unverified) |
+| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown); districts: Kauno r. and Vilniaus r. (flats, houses, land) |
 | ntpulsas.lt | working | whole catalogue crawled once per run; region from the address/coordinates (Palanga, Klaipėda, Neringa) |
 | rinka.lt | working | the site's own city filter (ids per region, plus Kauno r. / Vilniaus r.); geocoded |
 | kampas.lt | working | coordinates from the detail page; locative path slugs per region (+ `-kauno-rajone`, `-vilniaus-rajone` for apartments, houses and land) |
-| aruodas.lt | manual solve expected | PerimeterX blocks headless access; parser built from captured pages, real-challenge solve still to be verified by the owner; Kaunas/Vilnius also `kauno-rajone`/`vilniaus-rajone` |
+| aruodas.lt | manual solve expected | PerimeterX blocks headless access; challenges are solved by hand (confirmed working by the owner, 2026-12-05); Kaunas/Vilnius also `kauno-rajone`/`vilniaus-rajone` |
 | skelbiu.lt | manual solve expected | Cloudflare challenge; same status as aruodas.lt; Kaunas/Vilnius also district ids 63/466 |
 
 "Working" means fixture tests plus a live smoke test passed during development. Respect each site's

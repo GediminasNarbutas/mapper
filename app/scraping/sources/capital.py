@@ -23,11 +23,10 @@ was verified live. Districts: the live Kaunas page (2026-12-05) offers "Kauno r.
 (`/lt/nekilnojamas-turtas?for_sale=1&estate_type=flat&luxury=-1&locations_1[]=63`) was answered
 with a redirect to `/lt/nekilnojamas-turtas/pirkti/butai/kauno-r-sav` (200, "Kauno r. sav.,
 <village> k., <street>" cards, `?page=N`, `rel="next"`), whose `<link rel="canonical">` is
-`.../pirkti/kauno-r-sav/butai`. `DISTRICT_PATHS` therefore requests ONLY that verified page
-(Kauno r. apartments). The house/land pages, the cottage page and everything of Vilniaus r. follow
-the same pattern (`.../namai/kauno-r-sav`, `.../vilniaus-r-sav`) but were NOT loaded, so they are
-not requested until a live check confirms them. A district card's address is "<street>, <village>,
-Kauno r." (`Region.district_town`).
+`.../pirkti/kauno-r-sav/butai`. Houses and land of Kauno r. and all three categories of
+Vilniaus r. were then loaded as `.../pirkti/<district>/<category>` (200, 20 cards, `rel="next"`);
+see `DISTRICT_PATHS`. A district card's address is "<street>, <village>, <district> r."
+(`Region.district_town`).
 We never use the `per_page` option the page offers (a facet-like
 query parameter).
 
@@ -78,10 +77,16 @@ SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
     for region, city in CITY_PATHS.items()
     for kind, categories in CATEGORIES.items()
 }
-# District municipality pages (category first, then the district): verified 2026-12-05 for Kauno r.
-# apartments only, see the module docstring. The city URLs come first in `search_urls`.
+# District municipality pages, all loaded live on 2026-12-05. Kauno r. apartments keep the
+# category-first form the site redirected to; the others are "<district>/<category>". No cottage
+# district page was loaded, so none is requested. The city URLs come first in `search_urls`.
 DISTRICT_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
     ("kaunas", "apartment"): (f"{_ROOT}/butai/kauno-r-sav",),
+    ("kaunas", "house"): (f"{_ROOT}/kauno-r-sav/namai",),
+    ("kaunas", "land"): (f"{_ROOT}/kauno-r-sav/sklypai",),
+    ("vilnius", "apartment"): (f"{_ROOT}/vilniaus-r-sav/butai",),
+    ("vilnius", "house"): (f"{_ROOT}/vilniaus-r-sav/namai",),
+    ("vilnius", "land"): (f"{_ROOT}/vilniaus-r-sav/sklypai",),
 }
 IMAGE_HOSTS = (DOMAIN, "capitalcrm.lt")
 
@@ -96,6 +101,8 @@ _POINT = re.compile(r"var point = \{\s*lat:\s*(-?\d+(?:\.\d+)?),\s*lng:\s*(-?\d+
 # Rough Lithuania bounds: reject obviously broken coordinates from the page.
 _LAT_RANGE, _LON_RANGE = (53.8, 56.5), (20.9, 26.9)
 _UNAVAILABLE = ("sold", "rented")
+# Beginnings of the "Statusas" values of an ended listing (Parduotas/Parduota, Išnuomotas/...).
+_ENDED_STATUS = {"parduot": "sold", "išnuomot": "rented"}
 
 
 def _num(text: str) -> float:
@@ -217,30 +224,24 @@ class Capital:
         return list(listings.values()), next_url, len(cards)
 
     def listing_gone(self, html: str, source_id: str) -> str | None:
-        """Link check: a `realty-status-<x>` class of THIS listing's object ("sold"/"rented" =
-        gone). Cards of related ads (`<a href>`) are ignored, and a status element only counts
-        when it belongs to the listing itself: it, an ancestor or a descendant is `id="item-<id>"`
-        or links to `...-p<id>`. Checked 2026-12-05 on a live ALIVE detail page
-        (detail_full_alive.html): its own object carries no status class, only the related-ad cards
-        do (with other ids), so the answer is None. No ended/sold page was seen (no capital
-        listing was marked removed), so the "sold" side stays UNVERIFIED against live markup."""
+        """Link check: the detail page of an ended listing still answers 200 with an ordinary
+        title. It says so in the "Statusas" row of the info table ("Aktyvus" when alive,
+        "Parduotas" when sold) and in a sticker on the photos; both were read from live pages on
+        2026-12-05 (detail_full_alive.html, detail_gone_sold.html). "Rezervuotas" is not an end.
+        Related-ad cards carry hidden "Parduota" labels, so that block is dropped first."""
         soup = BeautifulSoup(html, "html.parser")
-        own_id = f"item-{source_id}"
-        own_link = re.compile(rf"-p{re.escape(source_id)}(?!\d)")
-        for tag in soup.find_all(class_=re.compile(r"^realty-status-")):
-            if tag.name == "a" and tag.get("href"):
+        for related in soup.select(".realty-similars"):
+            related.decompose()
+        for row in soup.select("tr.realty-info-line"):
+            cells = row.find_all("td")
+            if len(cells) < 2 or cells[0].get_text(strip=True) != "Statusas":
                 continue
-            scope = [tag, *tag.parents]
-            mine = any(t.get("id") == own_id for t in scope if hasattr(t, "get"))
-            mine = mine or tag.find(id=own_id) is not None
-            mine = mine or tag.find("a", href=own_link) is not None
-            if not mine:
-                continue
-            for css in tag.get("class", []):
-                state = css.removeprefix("realty-status-")
-                if css.startswith("realty-status-") and state in _UNAVAILABLE:
+            value = cells[1].get_text(strip=True).lower()
+            for stem, state in _ENDED_STATUS.items():
+                if value.startswith(stem):
                     return f"status: {state}"
-            return None
+        if soup.select_one(".realty-sticker-sold") is not None:
+            return "status: sold"
         return None
 
     def parse_detail(self, html: str, listing: RawListing) -> RawListing:
