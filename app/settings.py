@@ -92,6 +92,7 @@ DEFAULT_HEADED_SOURCES = ("aruodas", "skelbiu")
 # Sources run in a plain Chromium process that Playwright only attaches to over CDP, so the site
 # sees no automation flags (navigator.webdriver is false). Owner decision, see scraping rules.
 DEFAULT_UNAUTOMATED_SOURCES = ("aruodas",)
+DEFAULT_NO_ROTATION_SOURCES = ("aruodas",)
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,9 @@ class Settings:
     scrape_link_checks_missing: int = 40
     # Rotation size for the bot-protected (headed) sources, which are touchier about page loads.
     scrape_link_checks_protected: int = 5
+    # Sources with no weekly rotation at all (owner decision: aruodas challenges too readily).
+    # Listings missing from a search are still checked.
+    scrape_link_no_rotation_sources: tuple[str, ...] = DEFAULT_NO_ROTATION_SOURCES
     captcha_timeout_min: int = 30
     # M5: manual CAPTCHA solving (headed browser + on-demand virtual display).
     captcha_solve_enabled: bool = True
@@ -275,6 +279,12 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         if unautomated_raw is None
         else tuple(n.strip().lower() for n in unautomated_raw.split(",") if n.strip())
     )
+    no_rotation_raw = environ.get("SCRAPE_LINK_NO_ROTATION_SOURCES")
+    no_rotation_sources = (
+        DEFAULT_NO_ROTATION_SOURCES
+        if no_rotation_raw is None
+        else tuple(n.strip().lower() for n in no_rotation_raw.split(",") if n.strip())
+    )
     in_container = environ.get("IN_CONTAINER") == "1"
     if in_container:
         # Only the file baked into the image counts: environment variables (.env, compose) must
@@ -298,6 +308,7 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         sources=source_names,
         scrape_headed_sources=headed_sources,
         scrape_unautomated_sources=unautomated_sources,
+        scrape_link_no_rotation_sources=no_rotation_sources,
         scheduler_enabled=environ.get("SCHEDULER_ENABLED", "true").strip().lower()
         not in ("0", "false", "no", "off"),
         log_level=log_level,

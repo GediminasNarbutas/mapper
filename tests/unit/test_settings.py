@@ -165,3 +165,11 @@ def test_link_check_limits_default_and_override() -> None:
     assert (custom.scrape_link_checks, custom.scrape_link_checks_missing) == (5, 0)
     with pytest.raises(SettingsError):
         load_settings({**GOOD, "SCRAPE_LINK_CHECKS": "many"})
+
+
+def test_link_no_rotation_sources_default_custom_and_empty() -> None:
+    assert load_settings(GOOD).scrape_link_no_rotation_sources == ("aruodas",)
+    custom = load_settings({**GOOD, "SCRAPE_LINK_NO_ROTATION_SOURCES": " Skelbiu, ,rinka "})
+    assert custom.scrape_link_no_rotation_sources == ("skelbiu", "rinka")
+    empty = load_settings({**GOOD, "SCRAPE_LINK_NO_ROTATION_SOURCES": ""})
+    assert empty.scrape_link_no_rotation_sources == ()

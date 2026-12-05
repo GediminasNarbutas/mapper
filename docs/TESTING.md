@@ -54,7 +54,7 @@ CAPTCHA page) and tears it down. Map tiles are replaced by a blank PNG, so no in
 emulated phone (390x844, touch, 2x pixels; `phone_page` in `tests/e2e/conftest.py`), plus tablet
 sizes and a desktop guard. They check the layout switch (tab bar, cards, sort menu), tap sizes
 (44 px), popups and pins on touch, area editing by touch including "Remove points", "Fix location"
-by dragging, and the CAPTCHA page: one-screen layout, Zoom in / Move screen, and the typing field.
+by dragging, and the CAPTCHA page: one-screen layout that opens zoomed (Fit / Move screen), and the typing field.
 `touch_drag` in the conftest sends real touch events through the DevTools protocol.
 
 The remote CAPTCHA screen cannot run without Xvfb, so those tests answer the API calls themselves

@@ -47,7 +47,7 @@ bar, the listing table and the scrape status panel (listing data from a test scr
 - **Phone and tablet friendly**: on a small screen (narrow, or short in landscape) the page becomes
   one full-screen view at a time with a tab bar (Map, Listings as cards, Filters, Scrape), tap-sized
   controls, and a "Remove points" toggle for editing the area by touch. The CAPTCHA page fits one
-  screen with Zoom in / Move screen and a text field that types into the remote browser. Desktop is
+  screen that opens zoomed to full size (Fit / Move screen) and a text field that types into the remote browser. Desktop is
   unchanged. See "Mobile" in `docs/TESTING.md`.
 - **Hardened and private**: HTTP Basic auth on everything but `/health`, LAN-address and Host-header
   checks, same-origin check on writes, non-root read-only container, port bound to one LAN IP.

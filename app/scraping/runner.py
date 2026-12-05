@@ -750,7 +750,14 @@ def _link_targets(ctx: _Context, source: Source) -> list[Any]:
     limit = settings.scrape_link_checks
     if source.name in settings.scrape_headed_sources:  # bot-protected: fewer page loads
         limit = min(limit, settings.scrape_link_checks_protected)
-    rotation = repo.link_check_rotation(ctx.conn, source.name, regions, set(missing), max(0, limit))
+    rotation = repo.link_check_rotation(
+        ctx.conn,
+        source.name,
+        regions,
+        set(missing),
+        max(0, limit),
+        restores_only=source.name in settings.scrape_link_no_rotation_sources,
+    )
     return repo.get_link_targets(ctx.conn, missing) + rotation
 
 

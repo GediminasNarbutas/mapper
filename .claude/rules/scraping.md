@@ -101,6 +101,9 @@
   opened (listings the run's search showed are included). One page load each, once per run, through
   the normal fetcher (rate limit, block detection, headed/unautomated). A block ends the check for
   that site; a timeout/HTTP error gives no verdict.
+- Sources in `SCRAPE_LINK_NO_ROTATION_SOURCES` (default aruodas, owner decision 2026-12-05: fewer
+  page loads, fewer challenges) get no rotation: only missing listings, plus at most one due
+  two-strike removal per run so a wrong removal can still be undone.
 - Two-strike rule (owner decision): a listing the search STILL showed in this run gets only a
   strike (`link_gone_strikes`) from a hard signal (HTTP 404/410, marker, `listing_gone`); a
   redirect gives it no verdict. The second strike, at least 20 hours after the first (struck

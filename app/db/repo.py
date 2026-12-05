@@ -557,8 +557,13 @@ def link_check_rotation(
     regions: set[str] | None,
     exclude: set[int],
     limit: int,
+    restores_only: bool = False,
 ) -> list[sqlite3.Row]:
-    """Up to `limit` listings of the source for the weekly rotation. `regions` are the regions
+    """Up to `limit` listings of the source for the weekly rotation. `restores_only` (a source
+    without rotation) returns at most one due two-strike removal and no active listing: only
+    this check can undo a wrong removal, and there is usually none, so it costs no page loads.
+
+    `regions` are the regions
     scraped in this run (None = region-agnostic source: every row, even without a region);
     `exclude` are ids already queued.
 
@@ -583,6 +588,8 @@ def link_check_rotation(
         [source, weekly, *region_params],
     ).fetchall()
     removed = [r for r in removed if r["id"] not in exclude][: max(1, limit // 5)]
+    if restores_only:
+        return removed[:1]
     active = conn.execute(
         "SELECT id, source_id, url, region, removed_at FROM listings WHERE source = ?"  # noqa: S608
         " AND removed_at IS NULL AND (link_checked_at IS NULL OR link_checked_at < ?"

@@ -75,6 +75,9 @@ async function connectVnc() {
   rfb.addEventListener("connect", () => {
     screen.dataset.state = "connected";
     setToolsEnabled(true);
+    // On a phone the whole remote screen is too small to use, so start at 1:1 on the middle of
+    // the browser window. "Fit" shows everything.
+    if (window.matchMedia(COMPACT_QUERY).matches) setZoom(true);
     message.textContent = "Connected. Solve the challenge, then press Done.";
   });
   rfb.addEventListener("disconnect", () => {
@@ -94,6 +97,9 @@ async function connectVnc() {
 // the middle of that window, where the challenge usually is.
 const WINDOW_CENTER_X = 720;
 const WINDOW_CENTER_Y = 480;
+// Must be the same query as the "compact" block in app.css. (device.js has it too, but this page
+// also works without a password, and only captcha.js is served that way.)
+const COMPACT_QUERY = "(max-width: 900px), (max-height: 500px)";
 
 function setToolsEnabled(on) {
   zoomButton.disabled = !on;

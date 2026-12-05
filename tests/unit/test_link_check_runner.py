@@ -345,12 +345,36 @@ def test_a_single_check_removal_is_undone_by_a_search(settings, conn) -> None:
 
 def test_bot_protected_sources_use_the_smaller_rotation(settings, conn) -> None:
     ids = ["a", "b", "c", "d", "e", "f", "g", "h"]
-    protected = FakeSource(name="aruodas", pages={SEARCH: ([raw("z")], "https://fake.lt/p2")})
-    go(settings, [FakeSource(name="aruodas", pages={SEARCH: ([raw(i) for i in ids], None)})])
+    protected = FakeSource(name="skelbiu", pages={SEARCH: ([raw("z")], "https://fake.lt/p2")})
+    go(settings, [FakeSource(name="skelbiu", pages={SEARCH: ([raw(i) for i in ids], None)})])
     fetcher = CheckFetcher()
     cfg = dataclasses.replace(capped(settings, 20), scrape_link_checks_protected=3)
     go(cfg, [protected], fetcher)
     assert len(fetcher.checked()) == 3
+
+
+def test_a_source_without_rotation_checks_only_missing_listings(settings, conn) -> None:
+    first = FakeSource(name="aruodas", pages={SEARCH: ([raw(i) for i in "abc"], None)})
+    go(settings, [first])
+    fetcher = CheckFetcher()
+    later = FakeSource(name="aruodas", pages={SEARCH: ([raw("a"), raw("b")], None)})
+    go(with_checks(settings, rotation=20), [later], fetcher)
+    assert fetcher.checked() == [url("c")]  # missing from the search; a and b are not rotated
+
+
+def test_a_source_without_rotation_still_rechecks_its_two_strike_removals(settings, conn) -> None:
+    source = FakeSource(name="aruodas", pages={SEARCH: ([raw("a"), raw("b")], None)})
+    go(settings, [source])
+    conn.execute(
+        "UPDATE listings SET link_gone_strikes = 2, gone_reason = 'HTTP 404',"
+        " removed_at = '2026-01-01T00:00:00Z', link_checked_at = NULL WHERE source_id = 'b'"
+    )
+    conn.commit()
+    fetcher = CheckFetcher()
+    go(with_checks(settings, rotation=20), [source], fetcher)
+    assert fetcher.checked() == [url("b")]  # without this a wrong removal would never heal
+    restored = conn.execute("SELECT removed_at FROM listings WHERE source_id = 'b'").fetchone()
+    assert restored["removed_at"] is None
 
 
 def test_missing_are_checked_and_not_opened_again_by_the_rotation(settings, conn) -> None:

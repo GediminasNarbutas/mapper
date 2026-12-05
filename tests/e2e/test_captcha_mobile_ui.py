@@ -112,14 +112,9 @@ def test_vnc_mode_zoom_move_and_typing(phone_page: Page, server: str) -> None:
     expect(screen).to_have_attribute("data-state", "connected")
     expect(phone_page.locator("#solve-tools")).to_be_visible()
 
-    # Fit: the whole remote screen is shown, no scrolling inside the box
+    # On a phone the page opens zoomed: the box is the remote size, 1600px, and the view starts
+    # at the middle of the browser window
     viewport = phone_page.locator("#solve-viewport")
-    assert box(phone_page, "#solve-screen")["width"] <= 390
-    assert phone_page.evaluate("(n) => n.scrollWidth <= n.clientWidth", viewport.element_handle())
-    expect(phone_page.locator("#btn-move")).to_be_disabled()  # nothing to move yet
-
-    # Zoom in: the box is the remote size, 1600px, and the view starts at the browser window
-    phone_page.locator("#btn-zoom").tap()
     expect(phone_page.locator("#btn-zoom")).to_have_text("Fit")
     assert box(phone_page, "#solve-screen")["width"] == 1600
     scrolled = phone_page.evaluate(
@@ -170,6 +165,11 @@ def test_vnc_mode_zoom_move_and_typing(phone_page: Page, server: str) -> None:
     expect(phone_page.locator("#btn-move")).to_be_disabled()
     expect(phone_page.locator("#btn-move")).to_have_attribute("aria-pressed", "false")
     assert box(phone_page, "#solve-screen")["width"] <= 390
+    assert phone_page.evaluate("(n) => n.scrollWidth <= n.clientWidth", viewport.element_handle())
+    # ... and Zoom in brings the 1:1 view back
+    phone_page.locator("#btn-zoom").tap()
+    expect(phone_page.locator("#btn-zoom")).to_have_text("Fit")
+    assert box(phone_page, "#solve-screen")["width"] == 1600
 
     # the Done / Cancel bar was on screen the whole time
     done = box(phone_page, "#btn-done")
