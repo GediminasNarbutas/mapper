@@ -54,6 +54,9 @@ If a gate fails 3 times in a row on the same issue: stop, write the blocker into
   The user merges to master.
 - Commit messages: Conventional Commits. End with the attribution trailer configured by the harness.
 - Small commits within a milestone are fine. The tag marks the gate.
+- GitHub issues are closed only once the fix is on `master`, i.e. the pull request is merged (owner
+  decision 2026-12-05). Never close an issue by hand while the fix is only on a work branch. In
+  commits use `Refs #N`; put `Closes #N` in the pull request description so the merge closes it.
 
 ## Stop-and-ask conditions (the only times to interrupt the user)
 - A new dependency outside the approved list seems necessary.
