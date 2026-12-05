@@ -21,6 +21,12 @@
   let sortKey = "first_seen";
   let sortDir = -1; // -1 = descending: newest first
   let selectedId = null;
+  // Rows ticked for "Mark as duplicates". Kept across re-renders (sorting); ids that are no
+  // longer listed (filtered out) are dropped when the listings change.
+  const picked = new Set();
+  const dupButton = document.getElementById("btn-duplicates");
+  const dupMessage = document.getElementById("dup-message");
+  const sortSelect = document.getElementById("list-sort");
 
   function sorted() {
     const value = SORT_VALUE[sortKey];
@@ -60,6 +66,44 @@
     return td;
   }
 
+  // Title and address in one cell: hidden on desktop (the popup shows them), but it is the main
+  // line of a card on a phone. textContent only: both come from scraped pages.
+  function whereCell(listing) {
+    const td = cell("", "col-where");
+    td.append(
+      fmt.el("div", "where-title", listing.title || ""),
+      fmt.el("div", "where-address", listing.address || "")
+    );
+    if (listing.gone_reason) {
+      td.appendChild(fmt.el("div", "where-gone", "Link check: " + listing.gone_reason));
+    }
+    return td;
+  }
+
+  function pickCell(listing) {
+    const td = cell("", "col-pick");
+    const box = fmt.el("input", "pick-box");
+    box.type = "checkbox";
+    box.checked = picked.has(listing.id);
+    box.dataset.pickId = String(listing.id);
+    box.setAttribute("aria-label", "Select as the same property");
+    td.appendChild(box);
+    return td;
+  }
+
+  function paintDupButton() {
+    dupButton.textContent = "Mark as duplicates (" + picked.size + ")";
+    dupButton.disabled = picked.size < 2;
+  }
+
+  // "2 sites" for ads on different sites; "2 ads" when sites repeat (a manual same-site merge).
+  function groupLabel(listing) {
+    const distinct = new Set(listing.group_sources).size;
+    return distinct === listing.group_size
+      ? listing.group_size + " sites"
+      : listing.group_size + " ads";
+  }
+
   function render() {
     body.replaceChildren();
     for (const listing of sorted()) {
@@ -77,23 +121,28 @@
         .join(" - ");
       const perM2 = fmt.pricePerM2(listing);
       row.append(
-        cell(fmt.price(listing.price) + (listing.price_dropped ? " ↓" : ""), "num"),
-        cell(perM2 === null ? "" : Math.round(perM2).toLocaleString(), "num"),
-        cell(fmt.size(listing), "num"),
-        cell(fmt.date(listing.first_seen)),
-        cell(listing.type || ""),
-        cell(sites ? listing.group_size + " sites" : listing.source),
-        alertCell(listing)
+        cell(fmt.price(listing.price) + (listing.price_dropped ? " ↓" : ""), "num col-price"),
+        cell(perM2 === null ? "" : Math.round(perM2).toLocaleString(), "num col-perm2"),
+        cell(fmt.size(listing), "num col-size"),
+        cell(fmt.date(listing.first_seen), "col-date"),
+        cell(listing.type || "", "col-type"),
+        cell(sites ? groupLabel(listing) : listing.source, "col-source"),
+        alertCell(listing),
+        pickCell(listing),
+        whereCell(listing)
       );
       body.appendChild(row);
     }
     count.textContent = "(" + listings.length + ")";
+    paintDupButton();
     for (const th of headers) {
       th.setAttribute(
         "aria-sort",
         th.dataset.sort === sortKey ? (sortDir === 1 ? "ascending" : "descending") : "none"
       );
     }
+    // The phone's sort menu mirrors the table headers; a sort it has no entry for shows blank.
+    sortSelect.value = sortKey + ":" + sortDir;
   }
 
   function rowOf(id) {
@@ -124,12 +173,36 @@
     });
   }
 
+  // The phone has no clickable table headers: the sort menu sets the same two variables.
+  sortSelect.addEventListener("change", () => {
+    const [key, dir] = sortSelect.value.split(":");
+    sortKey = key;
+    sortDir = Number(dir);
+    render();
+  });
+
   // One listener for all rows (rows are rebuilt on every refresh).
   function idOf(event) {
     const row = event.target.closest("tr[data-id]");
     return row ? Number(row.dataset.id) : null;
   }
   body.addEventListener("click", async (event) => {
+    let box = event.target.closest("input.pick-box");
+    // The tick cell is bigger than the box (a finger needs 44px): a tap beside the box ticks it.
+    const tickCell = event.target.closest("td.col-pick");
+    if (!box && tickCell) {
+      box = tickCell.querySelector("input.pick-box");
+      box.checked = !box.checked;
+    }
+    if (box) {
+      event.stopPropagation(); // ticking must not open the popup
+      const id = Number(box.dataset.pickId);
+      if (box.checked) picked.add(id);
+      else picked.delete(id);
+      dupMessage.textContent = "";
+      paintDupButton();
+      return;
+    }
     const toggle = event.target.closest("button.mute-btn");
     if (toggle) {
       event.stopPropagation(); // the row's own click (open popup) is not wanted here
@@ -141,8 +214,10 @@
         await window.mapperAlerts.set(id, !listing.price_alerts_ignored);
       } catch (e) {
         toggle.title = "Could not change alert setting: " + e.message;
-        document.getElementById("filter-message").textContent =
-          "Could not change alert setting: " + e.message;
+        // Two places: on a phone only one of the list and filter views is on screen.
+        const text = "Could not change alert setting: " + e.message;
+        document.getElementById("filter-message").textContent = text;
+        dupMessage.textContent = text;
       } finally {
         toggle.disabled = false;
         toggle.focus(); // keep keyboard users where they were
@@ -153,6 +228,8 @@
     if (id === null) return;
     select(id, false);
     window.mapperMarkers.select(id);
+    // The phone layout shows the list full screen: this takes it to the map (see tabs.js).
+    document.dispatchEvent(new CustomEvent("mapper:listing-picked", { detail: { id } }));
   });
   let hovered = null;
   body.addEventListener("mouseover", (event) => {
@@ -167,8 +244,23 @@
     hovered = null;
   });
 
+  dupButton.addEventListener("click", async () => {
+    dupButton.disabled = true;
+    dupMessage.textContent = "";
+    try {
+      await window.mapperGroups.merge([...picked]);
+      picked.clear(); // merged: the refresh that follows shows the new group
+    } catch (e) {
+      dupMessage.textContent = "Could not mark as duplicates: " + e.message;
+    } finally {
+      paintDupButton();
+    }
+  });
+
   document.addEventListener("mapper:listings", (event) => {
     listings = event.detail.listings;
+    const visible = new Set(listings.map((l) => l.id));
+    for (const id of [...picked]) if (!visible.has(id)) picked.delete(id);
     if (selectedId !== null && !listings.some((l) => l.id === selectedId)) selectedId = null;
     render();
   });

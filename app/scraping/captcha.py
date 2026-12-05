@@ -5,6 +5,7 @@ pending solves and resolves them with `done()` / `cancel()`. All state sits behi
 Both sides live in the same process, hence one module-level registry (tests call `clear()`).
 """
 
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -26,6 +27,9 @@ class PendingSolve:
     # This solve's VNC password (see display.py). Secret: handed out only by the authenticated
     # token endpoint; repr=False keeps it out of logs and tracebacks.
     vnc_password: str = field(default="", repr=False)
+    # Secret one-time link token (the `#t=` part of the solve link). It lets the solve page work
+    # without the Basic-auth password (phones) and exists only while this solve is pending.
+    link_token: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
     _event: threading.Event = field(default_factory=threading.Event, repr=False)
 
     @property
@@ -62,6 +66,14 @@ class SolveRegistry:
             solve = self._solves.get(site)
             return solve if solve is not None and solve.outcome == "pending" else None
 
+    def link_token_valid(self, site: str, token: str) -> bool:
+        """True if `token` is the link token of the solve that is pending for `site` right now.
+        Constant-time comparison; a finished, cancelled or timed-out solve accepts nothing."""
+        solve = self.get_pending(site)
+        if solve is None or not token:
+            return False
+        return secrets.compare_digest(solve.link_token.encode(), token.encode())
+
     def seconds_left(self, solve: PendingSolve) -> float:
         return max(0.0, solve.deadline - self._clock())
 
@@ -81,9 +93,14 @@ class SolveRegistry:
     def cancel(self, site: str) -> bool:
         return self._resolve(site, "cancelled")
 
-    def wait(self, solve: PendingSolve) -> str:
-        """Block until done / cancelled / the deadline passes. Returns the final outcome."""
+    def wait(self, solve: PendingSolve, should_stop: Callable[[], bool] | None = None) -> str:
+        """Block until done / cancelled / the deadline passes. Returns the final outcome.
+        `should_stop` (the run's "Stop scrape" flag) is polled like the deadline: when it turns
+        true the solve is cancelled, so a waiting run ends within ~_POLL_S."""
         while not solve._event.is_set():
+            if should_stop is not None and should_stop():
+                self._resolve(solve.site, "cancelled")
+                break
             remaining = solve.deadline - self._clock()
             if remaining <= 0:
                 self._resolve(solve.site, "timeout")

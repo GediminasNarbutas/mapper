@@ -411,3 +411,130 @@ def test_removed_listings_are_excluded_and_leave_their_group(conn) -> None:
     repo.recompute_groups(conn)
     # The oldest member is gone: the group id moves to the next oldest, a is ungrouped.
     assert group_ids(conn) == {a: None, b: b, c: b}
+
+
+# ---- manual overrides ---------------------------------------------------------------------
+
+
+def test_manual_same_forces_merge_despite_vetoes() -> None:
+    # Different type, far prices, same source: no automatic rule would link these.
+    rows = [
+        listing(1, "a"),
+        listing(2, "a", type="house", price=900_000, address="Kitur g. 1, Kaunas"),
+    ]
+    assert group_listings(rows) == {}
+    assert group_listings(rows, same=[(1, 2)]) == {1: 1, 2: 1}
+
+
+def test_manual_same_works_for_listings_without_price_or_type() -> None:
+    rows = [listing(1, "a"), listing(2, "b", price=None, type=None)]
+    assert group_listings(rows, same=[(1, 2)]) == {1: 1, 2: 1}
+
+
+def test_manual_pairs_with_unknown_ids_are_ignored() -> None:
+    rows = [listing(1, "a"), listing(2, "b", price=900_000)]
+    assert group_listings(rows, same=[(1, 99)], different=[(2, 77)]) == {}
+
+
+def test_manual_group_absorbs_automatic_matches() -> None:
+    # 3 matches 1 automatically; 2 is linked by hand to 1: all three end up together.
+    rows = [listing(1, "a"), listing(2, "a", price=900_000), listing(3, "b")]
+    assert group_listings(rows, same=[(1, 2)]) == {1: 1, 2: 1, 3: 1}
+
+
+def test_different_blocks_automatic_merge() -> None:
+    rows = [listing(1, "a"), listing(2, "b")]
+    assert group_listings(rows) == {1: 1, 2: 1}
+    assert group_listings(rows, different=[(1, 2)]) == {}
+
+
+def test_different_blocks_transitive_rejoin() -> None:
+    # 1~2 and 2~3 automatically; 1 and 3 are declared different, so 3 cannot join 1's group.
+    rows = [listing(1, "a"), listing(2, "b"), listing(3, "c")]
+    assert group_listings(rows) == {1: 1, 2: 1, 3: 1}
+    assert group_listings(rows, different=[(1, 3)]) == {1: 1, 2: 1}  # 1~2 first; 3 stays out
+
+
+def test_manual_same_wins_over_different() -> None:
+    rows = [listing(1, "a"), listing(2, "b")]
+    assert group_listings(rows, same=[(1, 2)], different=[(1, 2)]) == {1: 1, 2: 1}
+
+
+def test_manual_overrides_are_deterministic() -> None:
+    rows = [listing(i, s) for i, s in [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")]]
+    same, different = [(1, 5)], [(2, 4)]
+    expected = group_listings(rows, same=same, different=different)
+    for seed in range(5):
+        shuffled = rows[:]
+        random.Random(seed).shuffle(shuffled)  # noqa: S311
+        assert group_listings(shuffled, same=same[::-1], different=different) == expected
+
+
+# ---- hand-placed positions: the scraped spot still counts -----------------------------------
+
+FAR = 2000 * METRE  # the owner moved the pin ~2 km
+
+
+def manual(id_: int = 1, source: str = "a", **over):
+    """A listing the owner moved: effective position far away, scraped snapshot at LAT/LON."""
+    moved = {
+        "lat": LAT + FAR, "scraped_lat": LAT, "scraped_lon": LON, "scraped_geo_precision": "exact",
+        "location_manual_at": "2026-01-01T00:00:00Z",
+    }  # fmt: skip
+    return listing(id_, source, **{**moved, **over})
+
+
+def test_moved_listing_still_matches_an_ad_at_its_scraped_spot() -> None:
+    # The site's address geocodes wrongly; another site's ad lands on the same wrong spot.
+    assert link_strength(listing(1, "a", lat=LAT + FAR), listing(2, "b")) is None  # plain: vetoed
+    assert link_strength(manual(1, "a"), listing(2, "b")) == "strong"
+    assert link_strength(listing(2, "b"), manual(1, "a")) == "strong"  # symmetric
+
+
+def test_moved_listing_still_matches_an_ad_at_its_effective_spot() -> None:
+    near_fix = listing(2, "b", lat=LAT + FAR)
+    assert link_strength(manual(1, "a"), near_fix) == "strong"
+
+
+def test_veto_applies_only_when_both_positions_are_far() -> None:
+    elsewhere = listing(2, "b", lat=LAT + 6 * FAR)  # > 500 m from the fix AND from the old spot
+    assert link_strength(manual(1, "a"), elsewhere) is None
+
+
+def test_scraped_snapshot_does_not_override_other_rules() -> None:
+    other_type = listing(2, "b", type="house")
+    assert link_strength(manual(1, "a"), other_type) is None
+    dearer = listing(2, "b", price=200_000)
+    assert link_strength(manual(1, "a"), dearer) is None
+
+
+def test_group_listings_uses_the_scraped_spot_of_a_moved_listing() -> None:
+    rows = [manual(1, "a"), listing(2, "b")]
+    assert group_listings(rows) == {1: 1, 2: 1}
+
+
+def test_rows_without_snapshot_keys_or_with_null_snapshot_behave_as_before() -> None:
+    plain = listing(1, "a", lat=LAT + FAR, scraped_lat=None, scraped_lon=None)
+    assert link_strength(plain, listing(2, "b")) is None
+
+
+def test_untrusted_scraped_position_never_outvotes_the_owners_point() -> None:
+    # Hand-placed ~14 km north; the scraper only knew the settlement centre (approx). A trusted
+    # ad at the old spot with the same numbered address must stay vetoed by the owner's point.
+    far = 14_000 * METRE
+    moved = manual(1, "a", lat=LAT + far, scraped_geo_precision="approx")
+    assert link_strength(moved, listing(2, "b")) is None
+    assert group_listings([moved, listing(2, "b")]) == {}
+
+
+def test_street_only_geocode_snapshot_does_not_bypass_the_street_limit() -> None:
+    street = {"address": "Vytauto g., Palanga", "geo_precision": "geocoded"}  # no house number
+    moved = manual(1, "a", **street, scraped_geo_precision="geocoded", lat=LAT + 6 * FAR)
+    # At the (untrusted, street-only) scraped spot: only that snapshot could link them.
+    other = listing(2, "b", **street)
+    assert link_strength(moved, other) is None
+
+
+def test_numbered_address_snapshot_is_trusted() -> None:
+    moved = manual(1, "a", scraped_geo_precision="geocoded")  # "...g. 12": a numbered address
+    assert link_strength(moved, listing(2, "b")) == "strong"

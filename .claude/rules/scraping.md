@@ -30,6 +30,22 @@
 - A listing's region is the region whose search found it; for region-agnostic crawls the places in
   its address decide, else the nearest region centre within 25 km, else NULL (stored, never
   shown). `in_polygon` is judged against that region's own current polygon.
+- Kaunas and Vilnius include their district municipality (Kauno r. sav., Vilniaus r. sav.):
+  `Region.district_town` ("Kauno r.") is the address town of district cards, `region_of_text`
+  accepts "<name> r./raj./rajonas" for these two only (Klaipėda etc. still skip "Klaipėdos r."),
+  and the seed polygons cover city + district. `Source.search_urls` returns the city URLs first,
+  then the district's. District URLs (verified 2026-12-05 from the sites' own links/markup, one
+  load per site): aruodas `kauno-rajone`/`vilniaus-rajone` (owner-confirmed), skelbiu
+  `cities=63`/`466` (owner-supplied), kampas `-kauno-rajone`/`-vilniaus-rajone`, rinka
+  `cities[]=22`/`3`. kampas also has `/namai-` and `/sklypai-` `kauno-rajone` (each page loaded
+  once, 2026-12-05; the `vilniaus-rajone` links were seen on those pages but not loaded). capital
+  has the district as `.../pirkti/butai/kauno-r-sav` (reached via the site's own search form URL
+  with `locations_1[]=63`, loaded once 2026-12-05; ids Kauno r. 63, Vilniaus r. 462): only that
+  Kauno r. apartments page is requested, the other capital district pages (houses, land, Vilniaus
+  r.) are unverified and not requested. domoplius (no district landing page, only towns) has NO
+  district URLs: do not guess them. A district
+  with no ads of a type is a normal empty search (`NoResults`). No city-versus-district dedupe
+  veto: border suburbs are listed inconsistently.
 - Dedupe groups only listings of the same region. Discord messages carry a `[Region]` tag.
 
 ## Anti-bot handling — "polite + manual solve"
@@ -42,8 +58,17 @@
 4. The user solves it via noVNC (proxied behind app auth). On "Done", the app resumes that site in
    the same context. If nothing is solved within `CAPTCHA_TIMEOUT_MIN` (default 30), skip the site
    for this run.
-5. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-evasion plugins, residential
-   proxies, faking clicks on challenges.
+5. Bot-protected sources (`SCRAPE_HEADED_SOURCES`, default aruodas + skelbiu) are scraped headed
+   with the same profile, window options and display type as the solve window. Clearance cookies
+   are bound to the browser identity, so NEVER switch user agent or headless mode between solve
+   and scrape.
+   Sources in `SCRAPE_UNAUTOMATED_SOURCES` (default aruodas, always headed too) run in a plain
+   Chromium process that Playwright attaches to over CDP on 127.0.0.1, so the site sees no
+   automation flags (`navigator.webdriver` false), for both scrape and solve. Decided by the owner
+   on 2026-12-04 after aruodas rejected every Playwright-launched browser.
+6. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-spoofing plugins (the CDP
+   attach of rule 5 is the only sanctioned exception), residential/rotating proxies, faking clicks
+   on challenges.
 
 ## Data extraction
 - Extract: source_id, url, title, type, price (EUR int), area_m2, plot_ares (land), rooms, address,
@@ -67,6 +92,38 @@
   representative is chosen among members inside the polygon), with all sources linked. A new
   listing is silenced only on a STRONG link to an older member; a WEAK link is announced as
   "possibly the same as <site>".
+
+## Link check (dead or sold listings)
+- After a source's last job of a run (never when it was blocked or stopped in that run), up to
+  `SCRAPE_LINK_CHECKS_MISSING` (default 40) listings missing from a COMPLETE crawl, then up to
+  `SCRAPE_LINK_CHECKS` (default 20; `SCRAPE_LINK_CHECKS_PROTECTED`, default 5, for the headed
+  bot-protected sources) of the longest-unchecked ones (`link_checked_at` NULL or over 7 days) are
+  opened (listings the run's search showed are included). One page load each, once per run, through
+  the normal fetcher (rate limit, block detection, headed/unautomated). A block ends the check for
+  that site; a timeout/HTTP error gives no verdict.
+- Sources in `SCRAPE_LINK_NO_ROTATION_SOURCES` (default aruodas, owner decision 2026-12-05: fewer
+  page loads, fewer challenges) get no rotation: only missing listings, plus at most one due
+  two-strike removal per run so a wrong removal can still be undone.
+- Two-strike rule (owner decision): a listing the search STILL showed in this run gets only a
+  strike (`link_gone_strikes`) from a hard signal (HTTP 404/410, marker, `listing_gone`); a
+  redirect gives it no verdict. The second strike, at least 20 hours after the first (struck
+  listings are due again after 20 hours and go first in the rotation), applies the action below.
+  An alive verdict (positive evidence: normal status, the source's own host, the listing's own
+  page) resets the strikes; a page that proves neither is "no verdict" and only stamps the check. A listing the search did NOT show (missing) is judged by a single
+  check; if a search lists it again, that clears the removal, `gone_reason` and the check-set ignore.
+- A listing removed on two strikes (`link_gone_strikes >= 2`, `gone_reason` set) STAYS removed
+  while searches keep listing it (fields and price history still update, no new-listing or
+  price-drop alert), otherwise a sold-but-still-listed ad would flap forever. The weekly rotation
+  reserves max(1, limit // 5) slots for such rows (due after 7 days, oldest first), so they are
+  never starved by a long queue of due active rows; the first ALIVE page restores it: removal,
+  reason, strikes and the ignore the check set (never a user's) are withdrawn.
+- Gone = HTTP 404/410, a redirect away from the listing (id compared with digit boundaries), or an
+  "ended" marker in `<title>` or the first `<h1>` only (`app/scraping/linkcheck.py`, optional
+  per-source `listing_gone(html, source_id)` / `is_listing_url`; capital reads the
+  `realty-status-*` of an element carrying the listing's own id, unverified on a live ended page).
+  Action: price alerts ignored (if not yet; flagged `link_gone_ignored`), `removed_at`,
+  `gone_reason`. A later search that lists it again clears `removed_at` and `gone_reason`, and
+  withdraws the ignore only if the check set it (a user's own ignore stays).
 
 ## Adding a source (must follow `docs/adding-a-source.md`)
 1. Save 2–3 fixture pages (search results + detail) to `tests/sources/fixtures/<site>/`.

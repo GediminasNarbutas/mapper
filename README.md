@@ -32,8 +32,23 @@ bar, the listing table and the scrape status panel (listing data from a test scr
 - **Ignore price alerts**: mute price-drop alerts for a whole property (all its sites, also sites
   that join later) from the popup or the bell in the list; `PUT /api/listings/{id}/price-alerts`
   with `{"ignored": true|false}`. The map/list "Show" filter has "Ignored" / "Not ignored".
+- **Manual duplicates**: tick listings in the list and press "Mark as duplicates (N)" (even two ads
+  of one site), or use "Not the same property" in a group popup; both are remembered across scrape
+  runs. `POST /api/listings/duplicates` with `{"ids": [..2-50..]}` (same region),
+  `POST /api/listings/{id}/split`.
+- **Manual location**: "Fix location" in a popup moves the pin by typed address (Find, Nominatim) or
+  by dragging; Save keeps it for the whole duplicate group across scrape runs (sites that join the
+  group later inherit it) and "Reset to scraped" undoes it. `POST /api/geocode` with
+  `{"address", "region"?}` previews an address (`{lat, lon, in_area}` or 404),
+  `PUT /api/listings/{id}/location` with `{"lat", "lon", "address"?}`,
+  `DELETE /api/listings/{id}/location`.
 - **Manual CAPTCHA solving**: when a site challenges the scraper, you get a Discord link, solve it
   in your browser through an embedded noVNC view, click Done, and the run continues.
+- **Phone and tablet friendly**: on a small screen (narrow, or short in landscape) the page becomes
+  one full-screen view at a time with a tab bar (Map, Listings as cards, Filters, Scrape), tap-sized
+  controls, and a "Remove points" toggle for editing the area by touch. The CAPTCHA page fits one
+  screen that opens zoomed to full size (Fit / Move screen) and a text field that types into the remote browser. Desktop is
+  unchanged. See "Mobile" in `docs/TESTING.md`.
 - **Hardened and private**: HTTP Basic auth on everything but `/health`, LAN-address and Host-header
   checks, same-origin check on writes, non-root read-only container, port bound to one LAN IP.
 
@@ -69,8 +84,14 @@ runner, geocoding, CAPTCHA display, `sources/`), `app/web/static/` (UI, vendored
 
 ```bash
 cp .env.example .env        # set APP_USER and APP_PASSWORD (12+ characters)
-docker compose up -d --build
+bash scripts/build.sh       # = docker compose up -d --build, with the git version baked in
 ```
+
+`bash scripts/build.sh` prints which version it builds and which one is running afterwards; the
+same version is in the image labels, an extra image tag (`mapper:<version>`; compose itself runs
+`mapper:local`), the startup log and the UI (side panel, under **Scrape now**). Plain
+`docker compose up -d --build` still works, but the build then shows `unknown` and the app logs a
+warning. On Windows run it from Git Bash.
 
 Open <http://127.0.0.1:8080> (set `APP_PORT` in `.env` if 8080 is taken), log in, click **Scrape
 now**. For local development without Docker:
@@ -102,7 +123,14 @@ uv run pytest
   database untouched (they are never marked removed because it was not scraped).
 - Every region starts with a rough draft of its built-up area (`seed/regions/<key>.geojson`; for
   Neringa an elongated strip along the Curonian Spit). Refine it with **Edit area**: areas, their
-  history and Revert are per region.
+  history and Revert are per region. **Reset to default** saves the region's built-in polygon as a
+  new version (the old one stays in History): installs created before a seed changed keep their
+  saved polygon until you press it.
+- **Kaunas and Vilnius include their district** (Kauno r. sav., Vilniaus r. sav.): the draft area
+  covers city + district, the sources that can search the district do so after the city (about
+  double the page loads for these two regions; see `SCRAPE_MAX_PAGES_<REGION>`), and an address
+  like "Garliava, Kauno r." belongs to Kaunas. The first run after the upgrade can announce many
+  district listings as new.
 - Discord messages from all active regions are tagged with the region name, for example
   `[Kaunas] 2 rooms, Žaliakalnis`.
 - Each listing carries a `region`, set from the search that found it. `ntpulsas.lt` has no city
@@ -119,21 +147,22 @@ uv run pytest
 - API: `GET /api/regions`, `GET|PUT /api/regions/selected` (`{"region": "kaunas"}`),
   `PUT /api/regions/{key}/active` (`{"active": true}`, 409 for the last active region), a
   `region` query parameter on `/api/area*`, `/api/listings`, `/api/runs/latest` and
-  `POST /api/runs?region=kaunas` (scrape one active region).
+  `POST /api/runs?regions=kaunas,palanga&sources=domoplius` (scrape the chosen regions, active or not, and sources; both optional), `POST /api/runs/stop` (stop the running scrape after its current page; 409 if none),
+  `POST /api/area/reset?region=kaunas` (save the region's built-in polygon as a new version).
 
 ## Sources
 
 | Site | Status | Notes |
 |---|---|---|
-| domoplius.lt | working | all regions (city path slugs) |
+| domoplius.lt | working | all regions (city path slugs); no district pages (the site only has towns) |
 | pajuriobustai.lt | working | Palanga only; address from the detail page; no coordinates exist (geocoded) |
 | kurortont.lt | working | Palanga only; sold cards skipped; geocoded |
-| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown) |
+| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown); district: Kauno r. apartments only (other district pages unverified) |
 | ntpulsas.lt | working | whole catalogue crawled once per run; region from the address/coordinates (Palanga, Klaipėda, Neringa) |
-| rinka.lt | working | the site's own city filter (ids per region); geocoded |
-| kampas.lt | working | coordinates from the detail page; locative path slugs per region |
-| aruodas.lt | manual solve expected | PerimeterX blocks headless access; parser built from captured pages, real-challenge solve still to be verified by the owner |
-| skelbiu.lt | manual solve expected | Cloudflare challenge; same status as aruodas.lt |
+| rinka.lt | working | the site's own city filter (ids per region, plus Kauno r. / Vilniaus r.); geocoded |
+| kampas.lt | working | coordinates from the detail page; locative path slugs per region (+ `-kauno-rajone`, `-vilniaus-rajone` for apartments, houses and land) |
+| aruodas.lt | manual solve expected | PerimeterX blocks headless access; parser built from captured pages, real-challenge solve still to be verified by the owner; Kaunas/Vilnius also `kauno-rajone`/`vilniaus-rajone` |
+| skelbiu.lt | manual solve expected | Cloudflare challenge; same status as aruodas.lt; Kaunas/Vilnius also district ids 63/466 |
 
 "Working" means fixture tests plus a live smoke test passed during development. Respect each site's
 terms of use: this is a personal-use tool and deliberately rate limited. It never uses CAPTCHA

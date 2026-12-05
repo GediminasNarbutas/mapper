@@ -137,7 +137,7 @@ window.mapperRegion = (function () {
         credentials: "same-origin",
       });
       if (response.status === 409) {
-        say("A run is already in progress, or this region is switched off.", "error");
+        say("A run is already in progress.", "error");
       } else if (!response.ok) {
         say("Could not start the run (" + response.status + ").", "error");
       } else {

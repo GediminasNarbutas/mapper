@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.scraping.base import RawListing
+from app.scraping.base import NoResults, RawListing
 from app.scraping.sources.rinka import SOURCE
 
 FIXTURES = Path(__file__).parent / "fixtures" / "rinka"
@@ -104,6 +104,31 @@ def test_price_not_given_is_none() -> None:
 def test_page_without_results_block_raises() -> None:
     with pytest.raises(ValueError):
         SOURCE.parse_list("<html><body>Cloudflare</body></html>", f"{CAT}/parduodami-butai")
+
+
+def test_no_results_page_raises_no_results_and_ignores_the_newest_strip() -> None:
+    # A region with no ads in the category (real page: Neringa plots). The fixture ends with a
+    # synthetic `.ad` card outside the results section (the unfiltered newest strip): not read.
+    page_url = f"{CAT}/parduodami-sklypai?cities%5B%5D=96&per_page=24"
+    html = load("list_land_neringa_empty.html")
+    assert 'class="ad"' in html
+    with pytest.raises(NoResults):
+        SOURCE.parse_list(html, page_url)
+
+
+def test_header_only_zero_count_is_also_a_no_results_page() -> None:
+    html = (
+        '<html><body><section class="ads-listing"><div class="listControlBlock">'
+        "Rasta 0 skelbimų</div></section></body></html>"
+    )
+    with pytest.raises(NoResults):
+        SOURCE.parse_list(html, f"{CAT}/parduodami-sklypai")
+
+
+def test_results_section_without_the_no_results_notice_still_raises() -> None:
+    html = '<html><body><section class="ads-listing"><p>Something else</p></section></body></html>'
+    with pytest.raises(ValueError):
+        SOURCE.parse_list(html, f"{CAT}/parduodami-sklypai")
 
 
 def test_unknown_category_url_raises() -> None:

@@ -30,7 +30,10 @@ from app.scraping.browser import browser_env
 logger = logging.getLogger(__name__)
 
 DISPLAY_NAME = ":99"
-SCREEN = "1280x900x24"
+# Headed scraping of bot-protected sources runs on its own Xvfb (no VNC), so a scrape never
+# collides with a solve on DISPLAY_NAME. Same SCREEN, so the browser sees the same screen size.
+SCRAPE_DISPLAY_NAME = ":98"
+SCREEN = "1600x1000x24"  # larger than browser.WINDOW_ARGS (1440x960), see the note there
 X11_DIR = Path("/tmp/.X11-unix")  # noqa: S108 - tmpfs in compose (read-only root filesystem)
 START_TIMEOUT_S = 10.0
 
@@ -81,6 +84,44 @@ def _vnc_listening(port: int) -> bool:
         return False
 
 
+def _prepare_x11_dir() -> None:
+    # Xvfb will not create its socket directory without root, so make it ourselves (sticky,
+    # world-writable like the usual /tmp/.X11-unix).
+    X11_DIR.mkdir(mode=0o1777, exist_ok=True)
+    X11_DIR.chmod(0o1777)  # mkdir's mode is cut by the process umask (077 in production)
+
+
+def _start_xvfb(name: str) -> subprocess.Popen[bytes]:
+    """Start Xvfb on display `name` and wait for its socket. Stops it again if it never appears."""
+    xvfb = subprocess.Popen(  # noqa: S603 - fixed argument list
+        ["Xvfb", name, "-screen", "0", SCREEN, "-nolisten", "tcp"],  # noqa: S607
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=browser_env(None),
+    )
+    try:
+        _wait_until(lambda: (X11_DIR / f"X{name[1:]}").exists(), "Xvfb", [xvfb])
+    except Exception:
+        _stop(xvfb)
+        raise
+    return xvfb
+
+
+def start_scrape_display() -> subprocess.Popen[bytes]:
+    """Xvfb only (no x11vnc, no password) for headed scrapes in the container. Raises RuntimeError
+    if it does not start; the caller must NOT fall back to headless (that changes the browser
+    identity, which is the bug this display exists to prevent)."""
+    _prepare_x11_dir()
+    xvfb = _start_xvfb(SCRAPE_DISPLAY_NAME)
+    logger.info("event=scrape_display_started display=%s", SCRAPE_DISPLAY_NAME)
+    return xvfb
+
+
+def stop_scrape_display(xvfb: subprocess.Popen[bytes]) -> None:
+    _stop(xvfb)
+    logger.info("event=scrape_display_stopped")
+
+
 @contextmanager
 def virtual_display(enabled: bool, vnc_port: int) -> Iterator[VirtualDisplay | None]:
     """Yield the display (name + this solve's VNC password) to give the browser, or None when
@@ -88,10 +129,7 @@ def virtual_display(enabled: bool, vnc_port: int) -> Iterator[VirtualDisplay | N
     if not enabled:
         yield None
         return
-    # Xvfb will not create its socket directory without root, so make it ourselves (sticky,
-    # world-writable like the usual /tmp/.X11-unix).
-    X11_DIR.mkdir(mode=0o1777, exist_ok=True)
-    X11_DIR.chmod(0o1777)  # mkdir's mode is cut by the process umask (077 in production)
+    _prepare_x11_dir()
     started: list[subprocess.Popen[bytes]] = []
     password = make_vnc_password()
     # Private directory (mkdtemp is 0700) holding a 0600 password file. Passing the password with
@@ -102,14 +140,8 @@ def virtual_display(enabled: bool, vnc_port: int) -> Iterator[VirtualDisplay | N
         fd = os.open(passwd_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as handle:
             handle.write(password + chr(10))
-        xvfb = subprocess.Popen(  # noqa: S603 - fixed argument list
-            ["Xvfb", DISPLAY_NAME, "-screen", "0", SCREEN, "-nolisten", "tcp"],  # noqa: S607
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=browser_env(None),
-        )
+        xvfb = _start_xvfb(DISPLAY_NAME)
         started.append(xvfb)
-        _wait_until(lambda: (X11_DIR / f"X{DISPLAY_NAME[1:]}").exists(), "Xvfb", started)
         vnc = subprocess.Popen(  # noqa: S603 - fixed argument list
             [  # noqa: S607 - installed by the Dockerfile, found via PATH
                 "x11vnc",

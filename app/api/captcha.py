@@ -7,6 +7,14 @@ Origin, failed-login lockout, credentials). Browsers cannot attach an Authorizat
 by the middleware: Basic auth + same-origin) and offers the returned one-time token as a
 WebSocket subprotocol (kept out of the URL and thus out of access logs). The same response carries
 the per-solve VNC password, which noVNC needs to log in to x11vnc (see scraping/display.py).
+
+Phones cannot log in, so the solve page can also be opened with a secret link
+`/captcha/<site>#t=<link_token>` (Discord message, status panel). The token sits in the URL
+FRAGMENT on purpose: browsers never send fragments, so it cannot appear in uvicorn's access log,
+proxies or Referer headers. The page JS reads location.hash and sends it as `X-Solve-Token` on its
+API calls; app/security.py accepts that header in place of Basic auth for exactly this page's
+routes (details, token, done, cancel), only while that solve is pending. The WebSocket needs no
+link token itself: it is opened with the one-time subprotocol token the token route issues.
 """
 
 import asyncio
@@ -107,8 +115,6 @@ def authorize_websocket(websocket: WebSocket, site: str) -> tuple[bool, str | No
         return False, None, "host not allowed"
     if not _same_origin(websocket):
         return False, None, "origin missing or foreign"
-    if throttle.retry_after(ip):
-        return False, None, "locked out"
     # The page's token is checked first (browsers also attach cached Basic credentials to a
     # same-origin upgrade; whichever way, an offered subprotocol must be echoed or the browser
     # drops the connection).
@@ -117,8 +123,12 @@ def authorize_websocket(websocket: WebSocket, site: str) -> tuple[bool, str | No
     authorization = websocket.headers.get("authorization")
     if offered is not None:
         tokens: TokenStore = websocket.app.state.captcha_tokens
-        if not _SITE.match(site) or not tokens.consume(site, offered[0]):
+        # A valid one-time token was issued behind auth or a link token, so it also works for a
+        # locked-out IP (a forgotten stale tab must not block the live one).
+        if not _SITE.fullmatch(site) or not tokens.consume(site, offered[0]):
             return False, None, "no valid token"
+    elif throttle.retry_after(ip):
+        return False, None, "locked out"
     elif authorization:
         if not credentials_ok(authorization, settings):
             throttle.record_failure(ip)
@@ -128,7 +138,7 @@ def authorize_websocket(websocket: WebSocket, site: str) -> tuple[bool, str | No
         return False, None, "no credentials"
     if not settings.in_container:
         return False, None, "no VNC display outside the container"
-    if not _SITE.match(site) or registry.get_pending(site) is None:
+    if not _SITE.fullmatch(site) or registry.get_pending(site) is None:
         return False, None, "no pending solve"
     if _viewers.get(site, 0) >= VIEWERS_PER_SITE:
         return False, None, "viewer already connected"
@@ -209,7 +219,7 @@ async def captcha_ws(websocket: WebSocket, site: str) -> None:
 
 
 def _pending_or_404(site: str) -> Any:
-    solve = registry.get_pending(site) if _SITE.match(site) else None
+    solve = registry.get_pending(site) if _SITE.fullmatch(site) else None
     if solve is None:
         raise HTTPException(status_code=404, detail="No pending solve for this site")
     return solve
@@ -221,18 +231,29 @@ def captcha_page(site: str) -> FileResponse:
     return FileResponse(STATIC_DIR / "captcha.html")
 
 
+def _describe(request: Request, solve: Any, with_link_token: bool = False) -> dict[str, Any]:
+    info: dict[str, Any] = {
+        "site": solve.site,
+        "host": solve.host,
+        "seconds_left": round(registry.seconds_left(solve)),
+        "mode": "vnc" if request.app.state.settings.in_container else "host",
+    }
+    if with_link_token:
+        info["link_token"] = solve.link_token  # only the password-authenticated list gets this
+    return info
+
+
 @router.get("/api/captcha")
 def list_pending(request: Request) -> list[dict[str, Any]]:
-    mode = "vnc" if request.app.state.settings.in_container else "host"
-    return [
-        {
-            "site": s.site,
-            "host": s.host,
-            "seconds_left": round(registry.seconds_left(s)),
-            "mode": mode,
-        }
-        for s in registry.pending()
-    ]
+    # Basic auth only (the link-token exemption does not cover this route): the UI builds its
+    # "Solve CAPTCHA" links with the token from here.
+    return [_describe(request, s, with_link_token=True) for s in registry.pending()]
+
+
+@router.get("/api/captcha/{site}")
+def pending_one(site: str, request: Request) -> dict[str, Any]:
+    """The solve page's own details call (works with a link token, returns no secrets)."""
+    return _describe(request, _pending_or_404(site))
 
 
 @router.post("/api/captcha/{site}/done")

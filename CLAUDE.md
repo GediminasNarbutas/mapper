@@ -111,11 +111,12 @@ uv run pytest                        unit + fixtures (~620 tests)
 uv run pytest -m e2e                 browser tests
 uv run python scripts/check_fixtures.py
 uv run ruff check . && uv run ruff format --check .
-docker compose up -d --build         (APP_PORT=8081 if 8080 is taken)
+bash scripts/build.sh                build + start the container with its git version baked in (APP_PORT=8081 if 8080 is taken);
+                                     plain `docker compose up -d --build` works but labels the image "unknown"
 ```
 
 ## Don'ts
 - Don't modify files outside this repository.
 - Don't commit `.env`, `secrets/`, `data/`, browser profiles, cookies, or thumbnails.
 - Don't expose any port beyond the single app port, and never on 0.0.0.0 in production compose.
-- Don't use paid CAPTCHA solvers or stealth/fingerprint-spoofing plugins (see `.claude/rules/scraping.md`).
+- Don't use paid CAPTCHA solvers or stealth/fingerprint-spoofing plugins (see `.claude/rules/scraping.md`; the owner-approved CDP attach for `SCRAPE_UNAUTOMATED_SOURCES` is the exception).

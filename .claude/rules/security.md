@@ -7,12 +7,33 @@
   This is defense-in-depth only (Docker NAT can mask client IPs), not the primary control.
 - No router port forwarding, UPnP, or tunnels. noVNC/websockify and Xvfb listen on **container
   localhost only**, and are reachable solely through the app's authenticated `/captcha/*` proxy.
+- The Chromium of `SCRAPE_UNAUTOMATED_SOURCES` has an unauthenticated CDP debugging port on
+  127.0.0.1 while it runs: any local process could drive it and read its cookies. Acceptable in
+  the single-purpose container; on a dev machine it is exposed to other local processes.
 - Container does not need inbound access to anything else. Outbound: target sites, Nominatim,
   OSM tiles (fetched by the browser client), Discord webhook.
 
 ## Authentication
-- HTTP Basic auth on **all** routes except `GET /health`. Credentials come from `.env`
+- HTTP Basic auth on **all** routes except `GET /health` and the solve-link exemption below. Credentials come from `.env`
   (`APP_USER`, `APP_PASSWORD`). Compare with `secrets.compare_digest`.
+- **Solve-link exception (owner decision 2026-12-04, phones cannot log in).** Each pending CAPTCHA
+  solve has a random `link_token` (`secrets.token_urlsafe(32)`), valid only while that solve is
+  pending, compared in constant time, shown only in the Discord message and in the password-
+  authenticated `GET /api/captcha` list. It travels in the URL fragment (`/captcha/<site>#t=...`),
+  never in a query string, so it is in no access log; the page JS sends it as `X-Solve-Token`.
+  Allowed WITHOUT Basic auth: `GET /captcha/<site>` (static shell), `GET /static/css/*`,
+  `/static/js/captcha.js`, `/static/vendor/novnc-1.7.0/*` (code only, no secrets), and, only with a
+  valid token FOR THAT SITE: `GET /api/captcha/<site>`, `POST /api/captcha/<site>/token|done|
+  cancel` (the token route also returns the VNC password; the WebSocket is then opened with the
+  issued one-time subprotocol token as before). Everything else, including `GET /api/captcha`,
+  needs the password. A wrong token on those routes is a failed login for the lockout counter and
+  gets 401 without `WWW-Authenticate`. LAN/Host/same-origin checks and POST size limits still apply.
+  Never log the token; never put it in a query string.
+  Trust boundary: while a solve is pending, anyone holding the link (Discord channel members,
+  browser history, a shared screen) can drive the solve browser, so the Discord channel's
+  membership is an access boundary. The 256-bit entropy is the real control; the failed-login
+  lockout is secondary. When no solve is pending for the site, token requests get 404 and are not
+  counted as failures (a forgotten open tab must not lock out its own IP).
 - The app refuses to start if `APP_PASSWORD` is unset or shorter than 12 chars.
 - State-changing routes (POST/PUT/DELETE) also require a same-origin check (Origin/Referer header).
 

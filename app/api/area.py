@@ -1,4 +1,5 @@
-"""Search-area polygon per region: current version, save a new version, history, revert.
+"""Search-area polygon per region: current version, save a new version, history, revert, reset
+to the region's bundled default polygon.
 
 Every endpoint takes an optional `region` query parameter (default: the selected region).
 """
@@ -12,6 +13,7 @@ from fastapi import Path as PathParam
 
 from app.api.regions import check_region, ensure_area
 from app.core.geo import InvalidPolygon, ring_to_geojson, validate_polygon
+from app.core.regions import default_polygon
 from app.db import repo
 
 # SQLite INTEGER is signed 64-bit; larger ids would raise OverflowError (a 500) in sqlite3.
@@ -59,6 +61,22 @@ def put_area(
     # Body is typed Any so malformed shapes reach validate_polygon and get one clear message.
     conn = _db(request)
     return _save(conn, geometry, check_region(region, conn))
+
+
+@router.post("/reset")
+def reset_area(request: Request, region: RegionParam = None) -> dict[str, Any]:
+    """Save the region's bundled polygon as a new version. Existing installs keep the polygon
+    they saved when a seed grows (e.g. Kaunas + Kauno r.); this is how they pick up the new
+    one. Earlier versions stay in the history."""
+    conn = _db(request)
+    key = check_region(region, conn)
+    try:
+        seed = default_polygon(key)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Seed polygon of region {key} is unusable"
+        ) from exc
+    return _save(conn, seed, key)
 
 
 @router.get("/history")

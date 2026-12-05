@@ -107,7 +107,8 @@ def test_api_cancel_and_page(client: TestClient, auth) -> None:
     assert registry.get_pending(SITE) is None
     page = client.get(f"/captcha/{SITE}", auth=auth)
     assert page.status_code == 200 and "captcha.js" in page.text
-    assert client.get(f"/captcha/{SITE}").status_code == 401
+    # the page shell is public (no secrets in it); its data calls are not
+    assert client.get(f"/captcha/{SITE}").status_code == 200
 
 
 def test_token_endpoint_needs_auth_origin_and_a_pending_solve(client: TestClient, auth) -> None:
@@ -389,3 +390,221 @@ def test_site_names_are_logged_with_repr(ws_client, caplog) -> None:
         pass
     messages = [r.getMessage() for r in caplog.records if "captcha_ws_rejected" in r.getMessage()]
     assert messages and all("\n" not in m for m in messages)
+
+
+def test_wait_returns_promptly_when_the_stop_flag_turns_on() -> None:
+    reg = SolveRegistry()
+    solve = reg.begin("site", "https://x.lt/", 3600)
+    stop = threading.Event()
+    threading.Timer(0.1, stop.set).start()
+    started = time.monotonic()
+    assert reg.wait(solve, should_stop=stop.is_set) == "cancelled"
+    assert time.monotonic() - started < 3
+    assert reg.pending() == []
+
+
+# ---- secret solve link (phones: no Basic credentials) ----------------------------------------
+
+
+def link_headers(token: str) -> dict[str, str]:
+    return {**ORIGIN, "x-solve-token": token}
+
+
+def test_registry_link_token_lifecycle() -> None:
+    reg = SolveRegistry()
+    solve = reg.begin("a", "https://a.lt", 60)
+    other = reg.begin("b", "https://b.lt", 60)
+    assert len(solve.link_token) >= 43 and solve.link_token != other.link_token
+    assert "link_token" not in repr(solve) and solve.link_token not in repr(solve)
+    assert reg.link_token_valid("a", solve.link_token)
+    assert not reg.link_token_valid("a", other.link_token)  # another site's token
+    assert not reg.link_token_valid("a", "") and not reg.link_token_valid("zzz", solve.link_token)
+    reg.done("a")
+    assert not reg.link_token_valid("a", solve.link_token)  # dies with the solve
+    reg.finish(other)
+    assert not reg.link_token_valid("b", other.link_token)
+    # a new solve for the same site gets a fresh token; the old one stays dead
+    again = reg.begin("a", "https://a.lt", 60)
+    assert reg.link_token_valid("a", again.link_token)
+    assert not reg.link_token_valid("a", solve.link_token)
+
+
+def test_registry_link_token_dies_on_timeout_and_cancel() -> None:
+    now = [0.0]
+    reg = SolveRegistry(clock=lambda: now[0])
+    solve = reg.begin("a", "https://a.lt", 30)
+    now[0] = 31.0
+    reg.wait(solve)
+    assert not reg.link_token_valid("a", solve.link_token)
+    solve = reg.begin("c", "https://c.lt", 30)
+    reg.cancel("c")
+    assert not reg.link_token_valid("c", solve.link_token)
+
+
+def test_list_gives_link_token_only_with_password_and_details_never(client, auth) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    assert client.get("/api/captcha").status_code == 401
+    (item,) = client.get("/api/captcha", auth=auth).json()
+    assert item["link_token"] == solve.link_token
+    # the link token does not open the list (it would hand out other sites' tokens)
+    assert (
+        client.get("/api/captcha", headers={"x-solve-token": solve.link_token}).status_code == 401
+    )
+    detail = client.get(f"/api/captcha/{SITE}", headers={"x-solve-token": solve.link_token})
+    assert detail.status_code == 200 and "link_token" not in detail.json()
+
+
+def test_valid_link_token_opens_exactly_the_solve_page_routes(client) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    h = link_headers(solve.link_token)
+    assert client.get(f"/api/captcha/{SITE}", headers=h).json()["site"] == SITE
+    body = client.post(f"/api/captcha/{SITE}/token", headers=h).json()
+    assert len(body["token"]) >= 43
+    assert client.post(f"/api/captcha/{SITE}/done", headers=h).json() == {"status": "done"}
+
+
+def test_link_token_can_cancel(client) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    resp = client.post(f"/api/captcha/{SITE}/cancel", headers=link_headers(solve.link_token))
+    assert resp.status_code == 200
+    assert registry.get_pending(SITE) is None
+
+
+def test_link_token_dies_when_the_solve_finishes(client) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    h = link_headers(solve.link_token)
+    registry.done(SITE)
+    assert client.get(f"/api/captcha/{SITE}", headers=h).status_code == 404
+    assert client.post(f"/api/captcha/{SITE}/token", headers=h).status_code == 404
+
+
+def test_link_token_of_another_site_is_rejected(client) -> None:
+    mine = registry.begin(SITE, "https://domoplius.lt", 600)
+    other = registry.begin("aruodas", "https://aruodas.lt", 600)
+    resp = client.post("/api/captcha/aruodas/done", headers=link_headers(mine.link_token))
+    assert resp.status_code == 401 and "www-authenticate" not in resp.headers
+    assert registry.get_pending("aruodas") is other
+
+
+def test_link_token_does_not_open_anything_else(client) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    h = link_headers(solve.link_token)
+    for method, path in [
+        ("GET", "/"),
+        ("GET", "/api/listings"),
+        ("GET", "/api/area"),
+        ("POST", "/api/runs"),
+        ("GET", "/static/js/map.js"),
+        ("GET", "/static/index.html"),
+        ("DELETE", f"/api/captcha/{SITE}/done"),
+        ("GET", f"/api/captcha/{SITE}/token"),  # wrong method for that route
+        ("POST", f"/api/captcha/{SITE}"),
+        ("GET", f"/api/captcha/{SITE}/extra/x"),
+    ]:
+        assert client.request(method, path, headers=h).status_code == 401, (method, path)
+
+
+def test_public_page_and_novnc_assets_only(client) -> None:
+    assert client.get(f"/captcha/{SITE}").status_code == 200
+    assert client.get("/static/js/captcha.js").status_code == 200
+    assert client.get("/static/css/app.css").status_code == 200
+    assert client.get("/static/vendor/novnc-1.7.0/core/rfb.js").status_code == 200
+    assert client.get("/captcha/bad.site").status_code == 401
+    assert client.get("/static/js/status.js").status_code == 401
+    assert client.get("/static/vendor/leaflet-1.9.4/leaflet.js").status_code == 401
+    assert client.post(f"/captcha/{SITE}", headers=ORIGIN).status_code == 401
+
+
+def test_link_token_post_still_needs_same_origin(client) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    resp = client.post(f"/api/captcha/{SITE}/done", headers={"x-solve-token": solve.link_token})
+    assert resp.status_code == 403
+    assert registry.get_pending(SITE) is not None
+
+
+def test_bad_link_tokens_count_as_failed_logins(client, auth) -> None:
+    registry.begin(SITE, "https://domoplius.lt", 600)
+    for _ in range(5):
+        r = client.get(f"/api/captcha/{SITE}", headers={"x-solve-token": "guess"})
+        assert r.status_code == 401
+    assert client.get(f"/api/captcha/{SITE}", headers={"x-solve-token": "guess"}).status_code == 429
+    assert client.get("/", auth=auth).status_code == 429  # same IP: locked out for everything
+
+
+def test_stale_token_with_valid_password_is_not_a_failure(client, auth) -> None:
+    for _ in range(6):
+        client.get(f"/api/captcha/{SITE}", auth=auth, headers={"x-solve-token": "stale"})
+    assert client.get("/api/captcha", auth=auth).status_code == 200
+
+
+def test_websocket_with_link_token_flow(ws_client: TestClient, echo: EchoServer) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600, vnc_password="pw")
+    h = link_headers(solve.link_token)
+    body = ws_client.post(f"/api/captcha/{SITE}/token", headers=h).json()
+    assert body["vnc_password"] == "pw"
+    with connect(ws_client, body["token"]) as ws:
+        ws.send_bytes(b"abc")
+        assert ws.receive_bytes() == b"ABC"
+    # the link token itself is not a websocket credential
+    assert_rejected(connect(ws_client, solve.link_token))
+    # and after the solve ends, no new viewer token can be issued
+    registry.done(SITE)
+    assert ws_client.post(f"/api/captcha/{SITE}/token", headers=h).status_code == 404
+
+
+def test_stale_tab_polling_after_the_solve_never_locks_the_ip_out(client, auth) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    h = {"x-solve-token": solve.link_token}
+    registry.done(SITE)
+    for _ in range(12):  # a forgotten tab polls every 5 s
+        assert client.get(f"/api/captcha/{SITE}", headers=h).status_code == 404
+    assert client.get("/api/captcha", auth=auth).status_code == 200  # not locked out
+
+
+def test_wrong_token_while_a_solve_is_pending_still_counts(client) -> None:
+    registry.begin(SITE, "https://domoplius.lt", 600)
+    codes = [
+        client.get(f"/api/captcha/{SITE}", headers={"x-solve-token": "bad"}).status_code
+        for _ in range(6)
+    ]
+    assert codes == [401] * 5 + [429]
+
+
+def test_websocket_with_a_valid_one_time_token_works_while_locked_out(
+    ws_client: TestClient,
+) -> None:
+    solve = registry.begin(SITE, "https://domoplius.lt", 600)
+    token = ws_client.post(
+        f"/api/captcha/{SITE}/token", headers=link_headers(solve.link_token)
+    ).json()["token"]
+    throttle = ws_client.app.state.auth_throttle
+    for _ in range(5):
+        throttle.record_failure("127.0.0.1")
+    assert throttle.retry_after("127.0.0.1")
+    with connect(ws_client, token) as ws:
+        ws.send_bytes(b"x")
+        assert ws.receive_bytes() == b"X"
+
+
+def test_trailing_newline_does_not_match_the_exemptions() -> None:
+    from app.security import _SOLVE_API, SOLVE_PAGE
+
+    assert SOLVE_PAGE.fullmatch(f"/captcha/{SITE}")
+    assert SOLVE_PAGE.fullmatch(f"/captcha/{SITE}\n") is None
+    assert _SOLVE_API.fullmatch(f"/api/captcha/{SITE}/done")
+    assert _SOLVE_API.fullmatch(f"/api/captcha/{SITE}/done\n") is None
+    assert _SOLVE_API.fullmatch(f"/api/captcha/{SITE}\n") is None
+
+
+def test_wrong_password_with_solve_token_is_no_uncounted_oracle(client, auth) -> None:
+    h = {"x-solve-token": "whatever"}
+    bad = ("admin", "wrong-password")
+    codes = [client.get(f"/api/captcha/{SITE}", auth=bad, headers=h).status_code for _ in range(6)]
+    assert codes == [401] * 5 + [429]
+
+
+def test_no_pending_404_has_the_same_body_as_the_route(client, auth) -> None:
+    shortcut = client.get(f"/api/captcha/{SITE}", headers={"x-solve-token": "stale"})
+    real = client.get(f"/api/captcha/{SITE}", auth=auth)
+    assert shortcut.status_code == real.status_code == 404
+    assert shortcut.json() == real.json()

@@ -5,6 +5,8 @@ what the browser shows is exactly what the API serves. Includes hostile data: an
 in title/address and a javascript: URL. Run with `pytest -m e2e`.
 """
 
+import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -269,15 +271,105 @@ def test_status_panel_shows_last_run(page: Page, server: str, dialogs: list[str]
     # Error text is shown as text, not parsed as markup.
     expect(sources).to_contain_text(BLOCKED_ERROR)
     assert page.locator("#run-sources b").count() == 0
-    captcha = sources.locator("a.run-captcha")
-    expect(captcha).to_have_attribute("href", "/captcha/kurortont")
+    # kurortont is blocked in the seeded run, but no solve is pending: no dead link.
+    expect(sources.locator("a.run-captcha")).to_have_count(0)
     check_clean(page, dialogs)
+
+
+def mock_captcha(page: Page, pending: list[dict]) -> None:
+    page.route(
+        "**/api/captcha",
+        lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(pending)
+        ),
+    )
+
+
+def mock_latest_run(page: Page, *, running: bool, error: str) -> None:
+    """The seeded run, but running or not and with the given error on the blocked row."""
+
+    def patch(route) -> None:  # noqa: ANN001 - playwright Route
+        run = route.fetch().json()
+        run["running"] = running
+        run["progress"] = (  # a running scrape reports its progress (see runner.Progress)
+            {"run_id": run["id"], "total": 2, "done": 2, "current": None,
+             "waiting_captcha": [], "stopping": False}
+            if running
+            else None
+        )  # fmt: skip
+        for row in run["sources"]:
+            if row["blocked"]:
+                row["error"] = error
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(run))
+
+    page.route("**/api/runs/latest*", patch)
+
+
+def test_solve_link_shown_only_when_the_solve_is_pending(
+    page: Page, server: str, dialogs: list[str]
+) -> None:
+    mock_captcha(page, [{"site": "kurortont", "host": "kurortont.lt", "seconds_left": 600}])
+    open_map(page, server)
+    link = page.locator("#run-sources a.run-captcha")
+    expect(link).to_have_attribute("href", "/captcha/kurortont")
+    expect(link).to_have_text("Solve CAPTCHA")
+    check_clean(page, dialogs)
+
+
+def test_blocked_row_without_pending_solve_explains_itself(
+    page: Page, server: str, dialogs: list[str]
+) -> None:
+    mock_captcha(page, [])
+    mock_latest_run(page, running=False, error="HTTP 403")
+    open_map(page, server)
+    sources = page.locator("#run-sources")
+    expect(sources).to_contain_text("CAPTCHA not solved in this run")
+    expect(sources.locator("a.run-captcha")).to_have_count(0)
+    check_clean(page, dialogs)
+
+
+def test_blocked_row_of_a_running_scrape_waits_for_the_window(
+    page: Page, server: str, dialogs: list[str]
+) -> None:
+    mock_captcha(page, [])
+    mock_latest_run(page, running=True, error="HTTP 403")
+    open_map(page, server)
+    sources = page.locator("#run-sources")
+    expect(sources).to_contain_text("waiting for the CAPTCHA window")
+    expect(sources.locator("a.run-captcha")).to_have_count(0)
+
+
+def test_version_is_in_the_top_bar(page: Page, server: str) -> None:
+    open_map(page, server)
+    label = page.locator("#toolbar #build-version")
+    expect(label).to_have_text(re.compile(r"^v\S+ · \S{1,7}$"))
+    expect(label).to_have_attribute("title", re.compile("^commit .*built "))
+    # Right side, before "Mark all seen" in reading order (the toolbar may wrap to a second row).
+    mine, seen = label.bounding_box(), page.locator("#btn-seen").bounding_box()
+    # Compare vertical CENTRES: a short label and a tall button on one row differ by a few px.
+    mine_mid = mine["y"] + mine["height"] / 2
+    seen_mid = seen["y"] + seen["height"] / 2
+    same_row = abs(mine_mid - seen_mid) < 12
+    assert mine["x"] < seen["x"] if same_row else mine_mid < seen_mid
+    assert page.locator("#run-panel #build-version").count() == 0
+
+
+@pytest.mark.parametrize("size", [(1690, 1280), (1280, 800)])
+def test_version_label_is_visible_at_desktop_widths(page: Page, server: str, size) -> None:
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    open_map(page, server)
+    label = page.locator("#toolbar #build-version")
+    expect(label).to_be_visible()
+    box = label.bounding_box()
+    # Fully inside the window: not pushed off the right edge or clipped by the toolbar.
+    assert box["width"] > 20 and box["x"] >= 0 and box["x"] + box["width"] <= size[0]
+    assert 0 <= box["y"] and box["y"] + box["height"] <= size[1]
 
 
 def test_scrape_now_handles_409(page: Page, server: str, dialogs: list[str]) -> None:
     # The real scraper must never run in a test, so the POST is answered by the test itself.
     page.route(
-        "**/api/runs",
+        "**/api/runs?*",  # "Scrape now" always sends the ticked regions as a query
         lambda route: (
             route.fulfill(status=409, content_type="application/json", body='{"detail":"busy"}')
             if route.request.method == "POST"
@@ -299,3 +391,19 @@ def test_panel_can_be_hidden(page: Page, server: str, dialogs: list[str]) -> Non
     expect(page.locator("#side")).to_be_hidden()
     expect(page.locator("#btn-panel")).to_have_text("Show panel")
     check_clean(page, dialogs)
+
+
+def test_popup_shows_the_link_check_reason(page: Page, server: str, dialogs: list[str]) -> None:
+    def add_reason(route) -> None:  # noqa: ANN001 - playwright Route
+        response = route.fetch()
+        items = response.json()
+        for item in items:
+            item["gone_reason"] = "HTTP 404 <b>x</b>"
+        route.fulfill(response=response, json=items)
+
+    page.route("**/api/listings?*", add_reason)
+    open_map(page, server)
+    page.locator("#list-body tr").first.click()
+    gone = page.locator(".leaflet-popup .card-gone")
+    expect(gone).to_have_text("Link check: HTTP 404 <b>x</b>")  # literal text, not markup
+    assert dialogs == []

@@ -7,8 +7,9 @@ FROM mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896
 # uv 0.5.9, pinned by digest like the base image.
 COPY --from=ghcr.io/astral-sh/uv:0.5.9@sha256:ba36ea627a75e2a879b7f36efe01db5a24038f8d577bd7214a6c99d5d4f4b20c /uv /usr/local/bin/uv
 
-# Xvfb (virtual screen) + x11vnc (VNC server for it): started on demand by the app only while a
-# human solves a CAPTCHA (app/scraping/display.py). No window manager, no noVNC server package:
+# Xvfb (virtual screen) + x11vnc (VNC server for it): started on demand by the app while a
+# human solves a CAPTCHA, and (Xvfb only, :98, no VNC) while headed sources are scraped
+# (app/scraping/display.py). No window manager, no noVNC server package:
 # the app itself bridges WebSocket <-> VNC and serves the noVNC client from its static files.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends xvfb x11vnc \
@@ -36,6 +37,21 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
 COPY seed ./seed
+
+# Build identity, passed in by scripts/build.sh (through docker-compose.yml build args). Declared
+# after the dependency layers on purpose: a new version string then never invalidates the cached
+# uv sync. The image contains no .git; this is the only record of what it was built from.
+# Without the script all three stay "unknown" and the app warns about it at startup.
+ARG APP_VERSION=unknown
+ARG APP_COMMIT=unknown
+ARG APP_BUILT_AT=unknown
+LABEL org.opencontainers.image.version=$APP_VERSION \
+      org.opencontainers.image.revision=$APP_COMMIT \
+      org.opencontainers.image.created=$APP_BUILT_AT
+# A file, not ENV: the app reads the version from here, so `env_file: .env` or a compose
+# `environment:` entry cannot make the running container claim a different build.
+RUN printf 'version=%s\ncommit=%s\nbuilt_at=%s\n' "$APP_VERSION" "$APP_COMMIT" "$APP_BUILT_AT" \
+    > /app/BUILD_INFO
 
 # Only /app/data is writable at runtime. The compose file runs the container as
 # PUID:PGID (Unraid default 99:100) without any capabilities; pwuser is the fallback

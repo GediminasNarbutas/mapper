@@ -103,13 +103,14 @@ def test_switching_to_kaunas_moves_map_loads_area_and_listings(page: Page, serve
     text = page.locator("#list-body").inner_text()
     assert "777 000" in text and "888 000" in text  # Kaunas' own listings
     assert "100 000" not in text and "150 000" not in text  # none of Palanga's
-    # The polygon on the map is Kaunas' seed area, and its history has the one seed version.
+    # The polygon on the map is Kaunas' seed area (city + Kauno r. sav.: it spans the city centre
+    # at 54.90 N), and its history has the one seed version.
     bounds = page.evaluate(
         "() => { let b = null; window.mapperMap.eachLayer(l => {"
         " if (l.getBounds && l instanceof L.Polygon) b = l.getBounds(); });"
         " return b && [b.getSouth(), b.getNorth()]; }"
     )
-    assert bounds and 54.8 < bounds[0] < 54.9 and 54.9 < bounds[1] < 55.0
+    assert bounds and 54.6 < bounds[0] < 54.8 and 55.1 < bounds[1] < 55.3
     expect(page.locator("#history option")).to_have_count(1)
     assert "region=kaunas" in page.url
     # First selection activated the region and offers a scrape.

@@ -13,7 +13,15 @@ from datetime import UTC, datetime
 
 import httpx
 
-from app.core.regions import REGIONS, geocode_box, in_any_box, region_of_text
+from app.core.geo import point_in_polygon, validate_polygon
+from app.core.regions import (
+    REGIONS,
+    default_polygon,
+    geocode_box,
+    in_any_box,
+    names_district,
+    region_of_text,
+)
 from app.scraping.base import RawListing
 
 logger = logging.getLogger(__name__)
@@ -46,33 +54,65 @@ _ASCII = str.maketrans("ąčęėįšųūžĄČĘĖĮŠŲŪŽ", "aceeisuuzACEEISU
 
 def settlement_centroid(*texts: str | None) -> tuple[float, float] | None:
     """Centre of the first known settlement mentioned in the texts, else the centre of the
-    region (city) they name."""
+    region (city) they name. An ADDRESS (the first text) naming the district of Kaunas/Vilnius
+    ("Garliava, Kauno r.") gets no centre: the city centre would pass a district ad off as a city
+    one. The other texts (titles) are not judged for it: "Namas Kauno r." in a title says little
+    about where the house stands."""
     haystack = " ".join(t for t in texts if t).translate(_ASCII).lower()
     for stem, point in SETTLEMENT_CENTROIDS:
         if stem in haystack:
             return point
     named = region_of_text(*texts)
-    if named is not None:
+    if named is not None and not names_district(texts[0] if texts else None):
         return REGIONS[named].lat, REGIONS[named].lon
     return None
 
 
+class Throttle:
+    """Keeps calls at least MIN_INTERVAL_S apart. Nominatim's policy is per client, not per
+    object, so the app has ONE of these (PROCESS_THROTTLE) shared by the scrape run's geocoder
+    and by the API's address lookups."""
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._clock = clock
+        self._sleep = sleep
+        self._last_request: float | None = None
+        self._lock = threading.Lock()
+
+    def wait(self) -> None:
+        """Block until a request may be sent, and count it as sent."""
+        with self._lock:
+            if self._last_request is not None:
+                wait = MIN_INTERVAL_S - (self._clock() - self._last_request)
+                if wait > 0:
+                    self._sleep(wait)
+            self._last_request = self._clock()
+
+
+PROCESS_THROTTLE = Throttle()
+
+
 class Geocoder:
-    """Resolves RawListings to coordinates. Holds the HTTP client and the rate-limit clock."""
+    """Resolves RawListings to coordinates. Holds the HTTP client; requests go through the
+    process-wide throttle unless a test passes its own clock/sleep."""
 
     def __init__(
         self,
         conn: sqlite3.Connection,
         client: httpx.Client | None = None,
-        clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.conn = conn
         self.client = client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20)
-        self._clock = clock
-        self._sleep = sleep
-        self._last_request: float | None = None
-        self._lock = threading.Lock()
+        if clock is None and sleep is None:
+            self._throttle = PROCESS_THROTTLE
+        else:
+            self._throttle = Throttle(clock or time.monotonic, sleep or time.sleep)
         self._rate_limited = False  # set by an HTTP 429: no more Nominatim calls this run
 
     def resolve(self, listing: RawListing) -> tuple[float, float, str] | None:
@@ -130,12 +170,7 @@ class Geocoder:
         return point
 
     def _request(self, query: str, region: str | None = None) -> tuple[float, float] | None:
-        with self._lock:
-            if self._last_request is not None:
-                wait = MIN_INTERVAL_S - (self._clock() - self._last_request)
-                if wait > 0:
-                    self._sleep(wait)
-            self._last_request = self._clock()
+        self._throttle.wait()
         response = self.client.get(
             NOMINATIM_URL,
             params={"q": query, "format": "jsonv2", "countrycodes": "lt", "limit": 1},
@@ -150,6 +185,13 @@ class Geocoder:
             inside = lat_min <= lat <= lat_max and lon_min <= lon <= lon_max
         else:
             inside = in_any_box(lat, lon)
+        if inside and names_district(query):
+            # The box of Kaunas/Vilnius reaches neighbouring towns (Jonava, Trakai): a district
+            # address must land in the seed polygon (city + district) itself.
+            target = region if region in REGIONS else region_of_text(query)
+            if target is not None and REGIONS[target].district_town:
+                ring = validate_polygon(default_polygon(target))
+                inside = point_in_polygon(lon, lat, ring)
         if not inside:
             logger.info("nominatim hit outside region ignored region=%s query=%r", region, query)
             return None
@@ -157,3 +199,20 @@ class Geocoder:
 
     def close(self) -> None:
         self.client.close()
+
+
+def lookup(
+    conn: sqlite3.Connection,
+    query: str,
+    region: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[float, float] | None:
+    """One address lookup for the API (the "Fix location" preview): the same cache, region-box
+    check and process-wide rate limit as a scrape run. None = not found or Nominatim unavailable.
+    The caller passes its own short-lived `conn`; a `client` made here is closed again."""
+    geocoder = Geocoder(conn, client=client)
+    try:
+        return geocoder._nominatim(query, region)  # noqa: SLF001 - same module
+    finally:
+        if client is None:
+            geocoder.close()

@@ -32,8 +32,13 @@ class RecordingNotifier:
         self.failures: list[tuple[str, str]] = []
         self.pending_when_notified: list[list[str]] = []
 
-    def captcha_needed(self, site: str, reason: str, solve_enabled: bool = True) -> None:
+    def captcha_needed(
+        self, site: str, reason: str, solve_enabled: bool = True, link_token: str = ""
+    ) -> None:
         self.captcha.append((site, reason, solve_enabled))
+        # the token handed to the notifier is the one that is valid right now
+        if solve_enabled:
+            assert registry.link_token_valid(site, link_token)
         self.pending_when_notified.append([s.site for s in registry.pending()])
 
     def run_finished(self, result: RunResult, domains: dict) -> None:
@@ -156,6 +161,47 @@ def test_display_failure_does_not_crash_the_run(solving, monkeypatch) -> None:
     # begin_solve died halfway: the headed window / display state must still be torn down
     assert fetcher.events == ["end:blocked"]
     assert registry.pending() == []
+
+
+def _blocked_row(conn) -> dict:
+    return {r["source"]: r for r in repo.list_runs(conn, 1)[0]["sources"]}["blocked"]
+
+
+def test_cancelled_solve_is_explained_in_the_row_error(solving, conn) -> None:
+    go(
+        solving,
+        two_sources(),
+        SolveFetcher({"blocked"}, action="cancel"),
+        notifier=RecordingNotifier(),
+    )
+    row_ = _blocked_row(conn)
+    assert row_["status"] == "blocked" and row_["blocked"] == 1
+    assert row_["error"] == "test block (CAPTCHA not solved: cancelled)"
+
+
+def test_solve_timeout_is_explained_in_the_row_error(solving, conn, monkeypatch) -> None:
+    ticks = iter(range(0, 10**6, 10_000))
+    monkeypatch.setattr(registry, "_clock", lambda: next(ticks))
+    go(solving, two_sources(), SolveFetcher({"blocked"}, action=None), notifier=RecordingNotifier())
+    assert _blocked_row(conn)["error"] == "test block (CAPTCHA not solved: timed out)"
+
+
+def test_solve_failure_is_recorded_and_sent_to_discord(solving, conn, monkeypatch) -> None:
+    def broken(*args, **kwargs):
+        raise RuntimeError("Xvfb did not start " + "x" * 1000)
+
+    fetcher = SolveFetcher({"blocked"})
+    monkeypatch.setattr(fetcher, "begin_solve", broken)
+    notifier = RecordingNotifier()
+    go(solving, two_sources(), fetcher, notifier=notifier)
+    row_ = _blocked_row(conn)
+    assert row_["status"] == "blocked"
+    assert row_["error"].startswith(
+        "test block — the CAPTCHA window could not open (RuntimeError: Xvfb did not start"
+    )
+    assert len(row_["error"]) <= runner_module.ERROR_MAX_CHARS
+    assert [f[0] for f in notifier.failures] == ["blocked CAPTCHA window"]
+    assert notifier.failures[0][1] == row_["error"]
 
 
 def test_run_end_notification_gets_events_and_failures(settings, conn) -> None:

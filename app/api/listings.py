@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from app.api.regions import check_region
 from app.core.urls import is_https_on_domain
@@ -69,12 +69,18 @@ def _public(row: dict[str, Any]) -> dict[str, Any]:
         "address": row["address"],
         "lat": row["lat"],
         "lon": row["lon"],
-        "geo_precision": row["geo_precision"],
+        # Hand-placed positions are stored as 'exact'; the UI is told they are manual.
+        "geo_precision": "manual" if row["location_manual_at"] else row["geo_precision"],
+        "location_manual": row["location_manual_at"] is not None,
+        "manual_address": row["manual_address"],
         "thumbnail_url": thumbnail_url(row["thumbnail_path"]),
         "url": safe_url(row["source"], row["url"]),
         "first_seen": row["first_seen"],
         "last_seen": row["last_seen"],
         "removed_at": row["removed_at"],
+        # Why the link check removed it ("HTTP 404", "marker: parduota", ...); None otherwise.
+        "gone_reason": row["gone_reason"],
+        "link_checked_at": row["link_checked_at"],
         "group_id": row["group_id"],
         "price_alerts_ignored": bool(row["price_alerts_ignored"]),
         "region": row["region"],
@@ -193,9 +199,52 @@ def set_price_alerts(
     return {"id": listing_id, "price_alerts_ignored": body.ignored}
 
 
+class DuplicatesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: Annotated[
+        list[Annotated[StrictInt, Field(ge=1, le=MAX_DB_ID)]], Field(min_length=2, max_length=50)
+    ]
+
+    @field_validator("ids")
+    @classmethod
+    def _unique(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("ids must be unique")
+        return ids
+
+
+_MANUAL_ERROR_STATUS = {"unknown": 404, "invalid": 422, "not_grouped": 409}
+
+
+@router.post("/listings/duplicates")
+def mark_duplicates(request: Request, body: DuplicatesBody) -> dict[str, Any]:
+    """Merge listings (and their current groups) into one group by hand. Same region only; two
+    ads of the same site may be merged. The decision survives later scrape runs."""
+    try:
+        return repo.mark_duplicates(_db(request), body.ids)
+    except repo.ManualDedupeError as exc:
+        raise HTTPException(status_code=_MANUAL_ERROR_STATUS[exc.kind], detail=str(exc)) from exc
+
+
+@router.post("/listings/{listing_id}/split")
+def split_listing(
+    request: Request, listing_id: Annotated[int, PathParam(ge=1, le=MAX_DB_ID)]
+) -> dict[str, Any]:
+    """ "Not the same property": take the listing out of its group for good."""
+    try:
+        repo.split_listing(_db(request), listing_id)
+    except repo.ManualDedupeError as exc:
+        raise HTTPException(status_code=_MANUAL_ERROR_STATUS[exc.kind], detail=str(exc)) from exc
+    return {"id": listing_id, "group_id": None}
+
+
 @router.get("/sources")
 def list_sources(request: Request) -> list[dict[str, Any]]:
-    enabled = {s.name for s in enabled_sources(request.app.state.settings)}
+    enabled_list = enabled_sources(request.app.state.settings)
+    enabled = {s.name for s in enabled_list}
+    # Enabled sources outside the registry (only the e2e fake-block hook) must be listed too:
+    # the scrape menu offers exactly this list.
+    known = {**ALL_SOURCES, **{s.name: s for s in enabled_list}}
     return [
         {
             "name": s.name,
@@ -204,5 +253,5 @@ def list_sources(request: Request) -> list[dict[str, Any]]:
             "regions": sorted(s.regions),
             "region_agnostic": bool(getattr(s, "region_agnostic", False)),
         }
-        for s in ALL_SOURCES.values()
+        for s in known.values()
     ]

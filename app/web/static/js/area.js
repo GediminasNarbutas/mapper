@@ -1,4 +1,5 @@
-// The editable search-area polygon: load, draw, edit (Leaflet-Geoman), save, cancel, history.
+// The editable search-area polygon: load, draw, edit (Leaflet-Geoman), save, cancel, history,
+// reset to the region's built-in default.
 (function () {
   const map = window.mapperMap;
   const el = {
@@ -7,13 +8,16 @@
     save: document.getElementById("btn-save"),
     cancel: document.getElementById("btn-cancel"),
     revert: document.getElementById("btn-revert"),
+    reset: document.getElementById("btn-area-reset"),
     history: document.getElementById("history"),
     help: document.getElementById("help"),
+    removePoints: document.getElementById("btn-remove-points"),
     status: document.getElementById("status"),
   };
   const POLYGON_STYLE = { color: "#0a84ff", weight: 3, fillColor: "#0a84ff", fillOpacity: 0.12 };
 
   let polygon = null; // the single Leaflet polygon currently on the map
+  let removing = false; // "Remove points" is on: a tap on a vertex deletes it
 
   // Every area request names the region on screen (the server also remembers it, but the URL
   // may have chosen another one).
@@ -74,19 +78,64 @@
     if (fit) map.fitBounds(polygon.getBounds().pad(0.1));
   }
 
+  // Geoman options while editing. Desktop deletes a vertex with right-click ("contextmenu");
+  // a touch screen has no right-click, so "Remove points" switches that to a plain click/tap.
+  function editOptions() {
+    return {
+      // allowSelfIntersection: the server does not check it either; don't block the user mid-edit.
+      allowSelfIntersection: true,
+      snappable: false,
+      removeVertexOn: removing ? "click" : "contextmenu",
+      // A shape needs 3 points. Geoman would only flash the shape; say why nothing happened.
+      removeVertexValidation: ({ layer }) => {
+        if (layer.getLatLngs()[0].length <= 3) {
+          say("A shape needs at least 3 points.", "error");
+          return false;
+        }
+        return true;
+      },
+    };
+  }
+
+  function setRemoving(on) {
+    // While "Draw new" is active there is no polygon to edit yet (the old one is switched off).
+    if (map.pm.globalDrawModeEnabled()) return;
+    removing = on;
+    el.removePoints.setAttribute("aria-pressed", String(on));
+    el.removePoints.textContent = on ? "Done removing" : "Remove points";
+    // Two quick taps on corners are a "double tap", which would zoom the map in mid-removal.
+    if (on) map.doubleClickZoom.disable();
+    else map.doubleClickZoom.enable();
+    // Geoman reads removeVertexOn when it creates the vertex handles: recreate them.
+    polygon.pm.disable();
+    polygon.pm.enable(editOptions());
+    say(on ? "Tap a point to delete it." : "Editing. Save keeps your changes, Cancel discards them.");
+  }
+
   function setEditing(on) {
     el.edit.hidden = on;
     el.draw.hidden = !on;
     el.save.hidden = !on;
     el.cancel.hidden = !on;
     el.help.hidden = !on;
+    el.removePoints.hidden = !on;
+    removing = false;
+    map.doubleClickZoom.enable();
+    el.removePoints.setAttribute("aria-pressed", "false");
+    el.removePoints.textContent = "Remove points";
     el.revert.disabled = on;
+    el.reset.disabled = on;
     el.history.disabled = on;
     document.dispatchEvent(new CustomEvent("mapper:editing", { detail: { on: on } }));
+    if (on && window.mapperDevice.compact()) {
+      // The phone layout just swapped the tab bar for editing buttons, so the map changed size:
+      // fit the whole shape into what is left, or part of it may sit off screen.
+      map.invalidateSize();
+      map.fitBounds(polygon.getBounds().pad(0.1), { animate: false });
+    }
     map.pm.disableDraw();
     if (on) {
-      // allowSelfIntersection: the server does not check it either; don't block the user mid-edit.
-      polygon.pm.enable({ allowSelfIntersection: true, snappable: false });
+      polygon.pm.enable(editOptions());
     } else {
       polygon.pm.disable();
     }
@@ -122,6 +171,8 @@
     setEditing(true);
     say("Editing. Save keeps your changes, Cancel discards them.");
   });
+
+  el.removePoints.addEventListener("click", () => setRemoving(!removing));
 
   el.draw.addEventListener("click", () => {
     // The old polygon stays on the map until the new one is finished, so Cancel is still safe.
@@ -178,6 +229,20 @@
       await loadHistory();
       listingsChanged();
       say("Version #" + id + " restored and saved as #" + saved.id + ".", "ok");
+    } catch (e) {
+      say(e.message, "error");
+    }
+  });
+
+  // The built-in polygon of a region can change between releases (Kaunas and Vilnius now include
+  // their district); this saves it as a new version. Nothing is lost: History keeps the old one.
+  el.reset.addEventListener("click", async () => {
+    try {
+      const saved = await api("POST", "/api/area/reset" + regionQuery());
+      showPolygon(saved.geojson, true);
+      await loadHistory();
+      listingsChanged();
+      say("Area reset to the default, saved as #" + saved.id + ". Earlier versions are in History.", "ok");
     } catch (e) {
       say(e.message, "error");
     }

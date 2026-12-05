@@ -11,6 +11,10 @@ robots.txt (fetched 2026-11-10, "last updated 2026-10-06"), rules for `User-agen
 So we use ONLY the path-based city landing pages below plus `?page=N`, never facet query
 strings. Regions: the same paths with the city slug (`CITY_SLUGS`); Kaunas verified live
 (2026-11-10), the slugs of the other cities come from the site's own page data.
+Districts: Kauno r. / Vilniaus r. are NOT searched. The site's landing pages are per town (the
+page data of the live Kaunas page, 2026-12-05, lists 103 slugs: `garliava`, `nemencine`, ... but no
+district), and municipality filters are disallowed query facets. A Kaunas/Vilnius run therefore
+covers the city only.
 A Crawl-delay is stated only for SEO bots (Ahrefs, Semrush); ours is 3-6 s anyway.
 
 Search URLs (Palanga settlement = the whole municipality: Šventoji, Kunigiškės, Monciškės,

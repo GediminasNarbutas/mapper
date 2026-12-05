@@ -69,6 +69,32 @@ def allowed_hosts_from(explicit: str, lan_bind_ip: str, public_base_url: str) ->
     return tuple(names)
 
 
+# Written into the image by the Dockerfile (version=..., commit=..., built_at=... lines).
+BUILD_INFO_PATH = Path("/app/BUILD_INFO")
+
+
+def read_build_info(path: Path) -> dict[str, str]:
+    """version/commit/built_at baked into the image; empty when the file is missing or broken."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    info = {}
+    for line in lines:
+        key, _, value = line.partition("=")
+        if value.strip():
+            info[key.strip()] = value.strip()
+    return info
+
+
+# Bot-protected sources whose clearance cookies need one stable (headed) browser identity.
+DEFAULT_HEADED_SOURCES = ("aruodas", "skelbiu")
+# Sources run in a plain Chromium process that Playwright only attaches to over CDP, so the site
+# sees no automation flags (navigator.webdriver is false). Owner decision, see scraping rules.
+DEFAULT_UNAUTOMATED_SOURCES = ("aruodas",)
+DEFAULT_NO_ROTATION_SOURCES = ("aruodas",)
+
+
 @dataclass(frozen=True)
 class Settings:
     app_user: str
@@ -79,6 +105,12 @@ class Settings:
     tz: str = "Europe/Vilnius"
     # Enabled source names; empty means "every implemented source".
     sources: tuple[str, ...] = ()
+    # Sources scraped in a headed browser (same identity as the CAPTCHA solve window); their
+    # clearance cookies are bound to the browser's user agent, so headless runs would never reuse
+    # a solve. Names are not validated, like `sources`.
+    scrape_headed_sources: tuple[str, ...] = DEFAULT_HEADED_SOURCES
+    # Sources launched without automation flags (always headed too). Names are not validated.
+    scrape_unautomated_sources: tuple[str, ...] = DEFAULT_UNAUTOMATED_SOURCES
     scheduler_enabled: bool = True
     log_level: str = "INFO"
     # Politeness caps per source and run. A first run on a big site converges over a few days
@@ -88,6 +120,16 @@ class Settings:
     # higher cap to be crawled to its end, which is what makes removal tracking possible.
     scrape_max_pages_regions: tuple[tuple[str, int], ...] = ()
     scrape_max_details: int = 100
+    # Link check (does a stored listing's page still exist?), per source and run: how many of the
+    # longest-unchecked listings to open (rotation), and the cap on listings that were missing
+    # from this run's search results. 0 switches the respective part off.
+    scrape_link_checks: int = 20
+    scrape_link_checks_missing: int = 40
+    # Rotation size for the bot-protected (headed) sources, which are touchier about page loads.
+    scrape_link_checks_protected: int = 5
+    # Sources with no weekly rotation at all (owner decision: aruodas challenges too readily).
+    # Listings missing from a search are still checked.
+    scrape_link_no_rotation_sources: tuple[str, ...] = DEFAULT_NO_ROTATION_SOURCES
     captcha_timeout_min: int = 30
     # M5: manual CAPTCHA solving (headed browser + on-demand virtual display).
     captcha_solve_enabled: bool = True
@@ -106,6 +148,11 @@ class Settings:
     # blocked source without any browser, "headed" also opens a real headed browser.
     # Never settable through the HTTP API.
     test_fake_block: str = ""
+    # Build identity, baked into the image as /app/BUILD_INFO by scripts/build.sh. "dev" = running
+    # from a source checkout, "unknown" = an image built without the script.
+    app_version: str = "dev"
+    app_commit: str = "unknown"
+    app_built_at: str = "unknown"
 
     def max_pages_for(self, region: str | None) -> int:
         """Result-page cap per start URL for a (source, region) job."""
@@ -219,6 +266,38 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         raise SettingsError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}")
 
     source_names = tuple(n.strip() for n in environ.get("SOURCES", "").split(",") if n.strip())
+    # Unset = default pair; set but empty = none.
+    headed_raw = environ.get("SCRAPE_HEADED_SOURCES")
+    headed_sources = (
+        DEFAULT_HEADED_SOURCES
+        if headed_raw is None
+        else tuple(n.strip().lower() for n in headed_raw.split(",") if n.strip())
+    )
+    unautomated_raw = environ.get("SCRAPE_UNAUTOMATED_SOURCES")
+    unautomated_sources = (
+        DEFAULT_UNAUTOMATED_SOURCES
+        if unautomated_raw is None
+        else tuple(n.strip().lower() for n in unautomated_raw.split(",") if n.strip())
+    )
+    no_rotation_raw = environ.get("SCRAPE_LINK_NO_ROTATION_SOURCES")
+    no_rotation_sources = (
+        DEFAULT_NO_ROTATION_SOURCES
+        if no_rotation_raw is None
+        else tuple(n.strip().lower() for n in no_rotation_raw.split(",") if n.strip())
+    )
+    in_container = environ.get("IN_CONTAINER") == "1"
+    if in_container:
+        # Only the file baked into the image counts: environment variables (.env, compose) must
+        # not be able to make a container claim another build. Missing file = "unknown".
+        info = read_build_info(BUILD_INFO_PATH)
+        build = {k: info.get(k, "unknown") for k in ("version", "commit", "built_at")}
+    else:
+        # Source checkout: "dev", with an env override for tests and experiments.
+        build = {
+            "version": environ.get("APP_VERSION", "").strip() or "dev",
+            "commit": environ.get("APP_COMMIT", "").strip() or "unknown",
+            "built_at": environ.get("APP_BUILT_AT", "").strip() or "unknown",
+        }
     return Settings(
         app_user=user,
         app_password=password,
@@ -227,20 +306,29 @@ def load_settings(environ: dict[str, str] | None = None, dotenv: Path | None = N
         scrape_cron=environ.get("SCRAPE_CRON", "0 4 * * *"),
         tz=environ.get("TZ", "Europe/Vilnius"),
         sources=source_names,
+        scrape_headed_sources=headed_sources,
+        scrape_unautomated_sources=unautomated_sources,
+        scrape_link_no_rotation_sources=no_rotation_sources,
         scheduler_enabled=environ.get("SCHEDULER_ENABLED", "true").strip().lower()
         not in ("0", "false", "no", "off"),
         log_level=log_level,
         scrape_max_pages=int_setting("SCRAPE_MAX_PAGES", 20),
         scrape_max_pages_regions=tuple(region_caps),
         scrape_max_details=int_setting("SCRAPE_MAX_DETAILS", 100),
+        scrape_link_checks=int_setting("SCRAPE_LINK_CHECKS", 20),
+        scrape_link_checks_missing=int_setting("SCRAPE_LINK_CHECKS_MISSING", 40),
+        scrape_link_checks_protected=int_setting("SCRAPE_LINK_CHECKS_PROTECTED", 5),
         captcha_timeout_min=captcha_timeout,
         captcha_solve_enabled=bool_setting("CAPTCHA_SOLVE_ENABLED", True),
         public_base_url=public_base_url,
         allowed_hosts=allowed_hosts,
-        in_container=environ.get("IN_CONTAINER") == "1",
+        in_container=in_container,
         test_fake_block=(
             environ.get("MAPPER_TEST_FAKE_BLOCK", "").strip().lower()
             if environ.get("MAPPER_TESTING") == "1"
             else ""
         ),
+        app_version=build["version"],
+        app_commit=build["commit"],
+        app_built_at=build["built_at"],
     )

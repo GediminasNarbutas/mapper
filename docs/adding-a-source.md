@@ -70,6 +70,29 @@ geocoding, upsert, price history, removal detection, thumbnails). The reference 
    the listings in the DB. Run it twice to confirm there are no duplicates. Note the robots.txt
    outcome in the PLAN.
 
+## Link check (what a source gets for free, and what it can add)
+
+After a source's search jobs, the runner opens a few of its stored listings (those missing from the
+run's results, then a weekly rotation; `SCRAPE_LINK_CHECKS_MISSING` / `SCRAPE_LINK_CHECKS`) through
+the same `BrowserFetcher`, and `app/scraping/linkcheck.py` decides "gone" from: HTTP 404/410; a final
+URL that is no longer the listing's page (default: the `source_id` appears as a whole number in the
+path, or the path equals the stored URL's); the optional hooks below; and generic Lithuanian markers
+("skelbimas nebegalioja", "neaktyvus", "pasibaigęs", "parduota/parduotas", "išnuomota") found ONLY
+in `<title>`, `h1`/`h2` and short notice-like elements (class containing alert, notice, warning,
+expired, inactive, status). A gone listing is ignored (price alerts) and marked removed with
+`gone_reason`. A block, timeout or other error gives no verdict. A listing the same run's search
+still showed needs two such verdicts on different days (two strikes) before it is removed. A new source needs nothing, but
+check that its detail URLs satisfy the default id rule, otherwise define the first hook:
+
+- `is_listing_url(final_url, listing_url, source_id) -> bool` (optional): replaces the default
+  "still this listing's page" rule.
+- `listing_gone(html, source_id) -> str | None` (optional): the site's own "ended" markup for
+  THIS listing (related-ad cards must not count); return a short
+  reason or None. Never match the description text.
+
+Be conservative: a false "gone" hides a real listing, a missed one is found by a later check. Add a
+redacted fixture of an ended listing when you can see one without extra page loads, and test the hook.
+
 ## Region support (every source is searched once per active region)
 
 The app monitors several city regions (`app/core/regions.py`: palanga, neringa, vilnius, kaunas,
@@ -106,6 +129,12 @@ klaipeda, siauliai, panevezys). A source declares what it can search and returns
   plot in ares (1 are = 100 m2; convert hectares) as floats.
 - `thumbnail_url` should be the site's thumbnail-sized image (the runner downloads it as-is, max
   2 MB, `image/*` only; there is no image resizing).
+- `parse_list` raises `app.scraping.base.NoResults` when, and only when, the site's own page
+  positively says the search has no results (a "nothing found" notice, as rinka shows for a city
+  without ads in a category). The runner logs `event=no_results` and treats it as a legitimate
+  empty result; if every start URL of a job says so the job is ok with 0 found. Never raise it for
+  an empty or unrecognised page: that must stay a ValueError (markup changed) or an empty cards
+  list, which the runner reads as a possible soft block.
 - `parse_list` returns `(listings, next_url, raw_count)`. `raw_count` is the number of listing
   cards the page showed before the parser dropped any (sold, rented, no id). It raises (for
   example `ValueError`) when the page has no results data at all. The run records the source as

@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from app.scraping.base import RawListing
+from app.scraping.browser import FetchedPage
+from app.scraping.linkcheck import is_alive, judge
 from app.scraping.sources.capital import SOURCE
 
 FIXTURES = Path(__file__).parent / "fixtures" / "capital"
@@ -146,3 +148,53 @@ def test_detail_without_point_or_out_of_range_keeps_listing() -> None:
     assert SOURCE.parse_detail("<html></html>", listing) == listing
     far = "<script>var point = {lat: 10.5, lng: 21.0};</script>"
     assert SOURCE.parse_detail(far, listing) == listing
+
+
+# ---- live detail page (2026-12-05): full page, redacted --------------------------------------
+
+ALIVE_URL = (
+    "https://www.capital.lt/lt/parduodamas-2-kambariu-butas-palangos-centre-"
+    "su-privacia-terasa-p187909"
+)
+
+
+def test_full_alive_detail_page_still_yields_coordinates() -> None:
+    out = SOURCE.parse_detail(load("detail_full_alive.html"), stub())
+    assert out.lat is not None and out.lon is not None
+    assert 55.9 < out.lat < 56.1 and 20.9 < out.lon < 21.2
+
+
+def test_full_alive_detail_page_is_not_gone() -> None:
+    """The page's own object has no status class; the related-ad cards (other ids, some
+    `realty-status-new`) and hidden "Parduota" labels must not make it look sold."""
+    html = load("detail_full_alive.html")
+    assert "realty-status-" in html and "label-sold" in html  # the traps are really in the page
+    assert SOURCE.listing_gone(html, "187909") is None
+    page = FetchedPage(url=ALIVE_URL, status=200, html=html)
+    assert judge(SOURCE, ALIVE_URL, "187909", page) is None
+    assert is_alive(SOURCE, ALIVE_URL, "187909", page)
+
+
+def test_a_sold_status_on_the_listings_own_object_is_gone() -> None:
+    html = '<div class="realty-status-sold" id="item-187909">x</div>'
+    assert SOURCE.listing_gone(html, "187909") == "status: sold"
+    assert SOURCE.listing_gone(html, "1879") is None  # another id
+
+
+# ---- Kauno r. sav. (district) apartments, loaded live 2026-12-05 -----------------------------
+
+DISTRICT_URL = "https://www.capital.lt/lt/nekilnojamas-turtas/pirkti/butai/kauno-r-sav"
+
+
+def test_district_page_gets_kauno_r_addresses() -> None:
+    listings, next_url, raw = SOURCE.parse_list(
+        load("list_apartments_kauno_r.html"), DISTRICT_URL + "?page=1"
+    )
+    assert raw == len(listings) == 8
+    assert next_url == f"{DISTRICT_URL}?page=2"
+    first = listings[0]
+    assert first.source_id == "359758" and first.type == "apartment"
+    assert first.address == "Versmės g., Jonučių II k., Kauno r."
+    assert (first.rooms, first.area_m2) == (2, 53.93)
+    assert all(item.address and item.address.endswith(", Kauno r.") for item in listings)
+    assert all("Kaunas" not in (item.address or "") for item in listings)

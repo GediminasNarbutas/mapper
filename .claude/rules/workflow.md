@@ -15,9 +15,12 @@
 ## Model routing
 | Work | Model | How |
 |---|---|---|
-| Planning, milestone gate review, architecture decisions, debugging stuck loops | Opus | main session |
+| Planning, architecture decisions, debugging stuck loops | Fable (fall back to Opus if Fable is unavailable) | main session on Fable, or `Agent` with `model: fable` (e.g. `ecc:planner`, `ecc:architect`, `Plan`); retry with `model: opus` if the Fable call fails |
 | Implementation: scrapers, API, DB, frontend, Docker, tests | Sonnet | `Agent` with `model: sonnet` (e.g. `ecc:tdd-guide`, `general-purpose`) |
-| Docs, fixture capture, formatting, simple lookups, changelog | Haiku | `Agent` with `model: haiku` (e.g. `ecc:doc-updater`, `Explore`) |
+| Checking and verifying other agents' work: code review, milestone gate review, security review, verification runs | Opus | `Agent` with `model: opus` (e.g. `ecc:code-reviewer`, `ecc:python-reviewer`, `ecc:security-reviewer`) |
+| Simple tasks: docs, fixture capture, formatting, simple lookups, changelog | Haiku | `Agent` with `model: haiku` (e.g. `ecc:doc-updater`, `Explore`) |
+
+An agent never verifies its own output: work implemented by Sonnet is reviewed by Opus before its task is checked off.
 
 ## ECC capabilities to use
 - Planning/review: `ecc:planner`, `ecc:architect`, `ecc:code-reviewer`, `ecc:python-reviewer`,
@@ -51,6 +54,9 @@ If a gate fails 3 times in a row on the same issue: stop, write the blocker into
   The user merges to master.
 - Commit messages: Conventional Commits. End with the attribution trailer configured by the harness.
 - Small commits within a milestone are fine. The tag marks the gate.
+- GitHub issues are closed only once the fix is on `master`, i.e. the pull request is merged (owner
+  decision 2026-12-05). Never close an issue by hand while the fix is only on a work branch. In
+  commits use `Refs #N`; put `Closes #N` in the pull request description so the merge closes it.
 
 ## Stop-and-ask conditions (the only times to interrupt the user)
 - A new dependency outside the approved list seems necessary.

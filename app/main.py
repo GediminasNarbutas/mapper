@@ -8,11 +8,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import area, captcha, health, listings, regions, runs
+from app.api import area, captcha, health, listings, location, regions, runs
 from app.core.geo import ring_to_geojson, validate_polygon
 from app.core.regions import validate_seeds
 from app.db import repo
@@ -21,6 +22,8 @@ from app.logging_setup import configure_logging
 from app.scheduler import create_scheduler
 from app.security import install_security
 from app.settings import Settings, load_settings
+
+log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "web" / "static"
 SEED_AREA = Path(__file__).parents[1] / "seed" / "default_area.geojson"
@@ -35,6 +38,22 @@ def seed_default_area(conn: sqlite3.Connection) -> None:
     ring = validate_polygon(geojson)  # a broken seed file should fail loudly at startup
     # Store the normalized ring (closed, floats), same as API saves, so history/UI agree.
     repo.insert_default_area(conn, json.dumps(ring_to_geojson(ring)))
+
+
+def log_build_version(settings: Settings) -> None:
+    """First log line of every start: which build is this. An image without a version was not
+    built through scripts/build.sh, so it may be stale; that deserves a warning."""
+    log.info(
+        "event=startup version=%s commit=%s built_at=%s",
+        settings.app_version,
+        settings.app_commit,
+        settings.app_built_at,
+    )
+    if settings.in_container and settings.app_version == "unknown":
+        log.warning(
+            "event=build_version_unknown hint=%s",
+            "image_built_without_scripts/build.sh;_rebuild_with_it_to_know_what_is_running",
+        )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -54,6 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        log_build_version(settings)
         validate_seeds()  # a broken region seed fails startup, not a later click
         settings.ensure_dirs()
         conn = connect(settings.db_path)
@@ -77,12 +97,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Mapper", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     app.state.settings = settings
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # FastAPI's default answer echoes the rejected input, and JSON cannot carry NaN or
+        # Infinity: a body like {"lat": NaN} turned the 422 into a 500. Keep only where and why.
+        detail = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": detail})
+
     install_security(app, settings)
     app.include_router(health.router)
     app.include_router(area.router)
     app.include_router(regions.router)
     app.include_router(runs.router)
     app.include_router(listings.router)
+    app.include_router(location.router)
     app.include_router(captcha.router)
     app.state.captcha_tokens = captcha.TokenStore()
     # Thumbnails live on disk (not in the image). StaticFiles refuses paths that escape the

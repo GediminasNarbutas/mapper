@@ -9,6 +9,7 @@ from app.db import repo
 from app.scraping.base import ListingType
 from app.scraping.browser import SiteBlocked
 from app.scraping.captcha import registry
+from app.scraping.runner import plan_jobs
 from tests.unit.test_runner import FakeSource, go, raw, row
 from tests.unit.test_runner_solve import RecordingNotifier, SolveFetcher
 
@@ -459,3 +460,69 @@ def test_listing_seen_by_an_overlapping_region_search_keeps_its_region(settings,
     go(settings, [src], regions=["palanga"])  # the Palanga search also lists it (border overlap)
     kept = row(conn, "x")
     assert kept["region"] == "klaipeda" and kept["in_polygon"] == 1
+
+
+# ---- plan_jobs and one-off (manual) scopes ---------------------------------------------------
+
+
+def test_plan_jobs_pairs_sources_with_covered_regions_in_order() -> None:
+    a = PerRegionSource("a")
+    a.regions = frozenset({"palanga", "kaunas"})
+    b = PerRegionSource("b")
+    b.regions = frozenset({"kaunas"})
+    national = AgnosticSource("n")
+    jobs = plan_jobs([a, b, national], ["kaunas", "palanga"])
+    assert [(s.name, r) for s, r in jobs] == [
+        ("a", "kaunas"), ("a", "palanga"), ("b", "kaunas"), ("n", None),
+    ]  # fmt: skip
+    assert plan_jobs([b], ["palanga"]) == []  # nothing covers the region
+    assert plan_jobs([], ["palanga"]) == []
+    assert plan_jobs([national], ["kaunas"]) == []  # national source does not cover kaunas
+
+
+def test_unchosen_sources_get_no_row_and_their_listings_are_untouched(settings, conn) -> None:
+    keep = PerRegionSource("keep", pages={"https://fake.lt/search-palanga": ([raw("k1")], None)})
+    other = PerRegionSource("other", pages={"https://fake.lt/search-palanga": ([raw("o1")], None)})
+    go(settings, [keep, other])
+    other.pages["https://fake.lt/search-palanga"] = ([raw("o2")], None)  # o1 vanished from the site
+    for _ in range(3):  # only `keep` is chosen: `other` is not in the list, so it is not judged
+        go(settings, [keep])
+    rows = repo.list_runs(conn, 1)[0]["sources"]
+    assert [r["source"] for r in rows] == ["keep"]  # no run_sources row for the unchosen source
+    survivor = row(conn, "o1", "other")
+    assert survivor["removed_at"] is None and survivor["missed_runs"] == 0
+
+
+def test_one_off_scrape_of_an_inactive_region_judges_only_that_region(settings, conn) -> None:
+    activate(conn, "kaunas")
+    src = PerRegionSource(
+        pages={
+            "https://fake.lt/search-palanga": ([raw("p1")], None),
+            "https://fake.lt/search-kaunas": ([raw("k1", coords=KAUNAS, address="Kaunas")], None),
+        }
+    )
+    go(settings, [src])
+    assert repo.set_region_active(conn, "kaunas", False)  # the user switches the daily scrape off
+    # Kaunas disappears from the site; a one-off Kaunas scrape must count its miss, Palanga's
+    # listing (not scraped now) must stay untouched.
+    src.pages["https://fake.lt/search-kaunas"] = (
+        [raw("k2", coords=KAUNAS, address="Kaunas")],
+        None,
+    )
+    for _ in range(2):
+        go(settings, [src], regions=["kaunas"])
+    assert row(conn, "k1")["removed_at"] is not None
+    assert row(conn, "p1")["removed_at"] is None and row(conn, "p1")["missed_runs"] == 0
+
+
+def test_one_off_scrape_of_an_inactive_region_does_not_alert_for_it(settings, conn) -> None:
+    activate(conn, "kaunas")
+    repo.set_region_active(conn, "kaunas", False)
+    src = PerRegionSource(
+        pages={
+            "https://fake.lt/search-kaunas": ([raw("k1", coords=KAUNAS, address="Kaunas")], None)
+        }
+    )
+    result = go(settings, [src], regions=["kaunas"])
+    assert row(conn, "k1") is not None  # stored and shown on the map
+    assert result.new_in_polygon == []  # alerts follow the ACTIVE regions only

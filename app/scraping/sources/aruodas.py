@@ -5,11 +5,18 @@ robots.txt (fetched 2026-11-10), `User-agent: *`: disallows `/blogas-skelbimas/`
 municipality landing pages and their pagination, plus detail pages; never a query string:
     /butai/palangoje/   /namai/palangoje/   /sklypai/palangoje/   (page N: /puslapis/N/)
 Other regions use their locative slug (`CITY_SLUGS`, e.g. /butai/kaune/); these are DERIVED and
-unverified because the site cannot be loaded headless.
+unverified because the site cannot be loaded headless. Kaunas and Vilnius also include their
+district municipality (`DISTRICT_SLUGS`: /butai/kauno-rajone/, /butai/vilniaus-rajone/, confirmed
+by the owner in a browser on 2026-12-02); the city pages are crawled first, then the district's.
+Cards of a district page get "Kauno r." / "Vilniaus r." as the town of their address.
 "palangoje" covers Palanga, Šventoji, Monciškės, Kunigiškės and Vanagupė; each card names its
 settlement. 25 ads per page; at the time of writing about 22 pages of apartments, 10 of houses and
 5 of land (SCRAPE_MAX_PAGES caps this).
 
+Anti-bot: scraped HEADED with the solve window's identity (SCRAPE_HEADED_SOURCES): PerimeterX
+clearance is bound to the user agent, so a headless run never reused a solve. It is also in
+SCRAPE_UNAUTOMATED_SOURCES: Chromium runs as a plain process and Playwright attaches over
+CDP, because PerimeterX rejects every browser Playwright launches (owner decision, 2026-12-04).
 Anti-bot (checked 2026-11-10): PerimeterX. One headless load through the persistent profile got
 HTTP 403 (a blocked page is "Access to this page has been denied" with a press-and-hold challenge,
 `px-captcha-wrapper`). The status and both markers are block signals in `app/scraping/browser.py`,
@@ -38,6 +45,9 @@ reads it (the rest of a detail page holds seller names and phones, which are nev
 
 source_id is the site's `<category>-<id>` pair ("1-3346517": 1 flats, 2 houses, 11 land) because the
 numeric ids are per category and could collide across types.
+
+An empty search (e.g. Neringa land) has no results list; instead a `.ar-empty` block titled
+"Skelbimų pagal Jūsų paieškos kriterijus neradome". parse_list raises NoResults for it.
 """
 
 import dataclasses
@@ -48,7 +58,7 @@ from bs4 import BeautifulSoup, Tag
 
 from app.core.regions import REGIONS, in_any_box
 from app.core.urls import is_https_on_domain
-from app.scraping.base import ListingType, RawListing
+from app.scraping.base import ListingType, NoResults, RawListing
 
 DOMAIN = "aruodas.lt"
 BASE = f"https://www.{DOMAIN}"
@@ -65,11 +75,17 @@ CITY_SLUGS: dict[str, str] = {
     "siauliai": "siauliuose",
     "panevezys": "panevezyje",
 }
-_REGION_OF_SLUG = {slug: region for region, slug in CITY_SLUGS.items()}
+# District municipality slugs (Kauno r. sav., Vilniaus r. sav.), same URL form as the cities.
+DISTRICT_SLUGS: dict[str, str] = {"kaunas": "kauno-rajone", "vilnius": "vilniaus-rajone"}
+# slug -> (region key, is it the district's slug)
+_PLACE_OF_SLUG: dict[str, tuple[str, bool]] = {
+    **{slug: (region, False) for region, slug in CITY_SLUGS.items()},
+    **{slug: (region, True) for region, slug in DISTRICT_SLUGS.items()},
+}
 IMAGE_HOSTS = ("aruodas-img.dgn.lt",)
 
 _KIND_OF_SLUG: dict[str, ListingType] = {"butai": "apartment", "namai": "house", "sklypai": "land"}
-_LIST_PATH = re.compile(r"^/(butai|namai|sklypai)/([a-z]+)/(?:puslapis/(\d+)/)?$")
+_LIST_PATH = re.compile(r"^/(butai|namai|sklypai)/([a-z-]+)/(?:puslapis/(\d+)/)?$")
 _AD_PATH = re.compile(r"^/(?:[a-z0-9-]+-)?(\d+-\d+)/$")  # "/butai-...-1-3346517/" or "/1-3346517/"
 _NUMBER = re.compile(r"\d[\d ]*(?:[.,]\d+)?")
 _DADDR = re.compile(r"daddr=\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?")
@@ -95,11 +111,11 @@ def _ares(text: str) -> float | None:
 
 
 def _page_kind_and_number(page_url: str) -> tuple[ListingType, str, int]:
-    """(type, region key, page number) of one of our own list URLs."""
+    """(type, region slug, page number) of one of our own list URLs."""
     match = _LIST_PATH.match(urlsplit(page_url).path)
-    if match is None or match.group(2) not in _REGION_OF_SLUG:
+    if match is None or match.group(2) not in _PLACE_OF_SLUG:
         raise ValueError(f"not an aruodas.lt region list url: {page_url[:200]}")
-    return _KIND_OF_SLUG[match.group(1)], _REGION_OF_SLUG[match.group(2)], int(match.group(3) or 1)
+    return _KIND_OF_SLUG[match.group(1)], match.group(2), int(match.group(3) or 1)
 
 
 def _ad_of(href: str) -> tuple[str, str] | None:
@@ -215,7 +231,7 @@ def _project_flat(tr: Tag, kind: ListingType, parent: RawListing) -> RawListing 
     )
 
 
-def _next_url(soup: BeautifulSoup, kind: ListingType, region: str, current: int) -> str | None:
+def _next_url(soup: BeautifulSoup, kind: ListingType, slug: str, current: int) -> str | None:
     """The link to page `current + 1` of the same category (robots.txt: no query strings).
 
     Found by where a pagination link points, not by its text: the "»" arrow, a numbered
@@ -229,11 +245,19 @@ def _next_url(soup: BeautifulSoup, kind: ListingType, region: str, current: int)
             is_https_on_domain(target, DOMAIN)
             and match
             and _KIND_OF_SLUG[match.group(1)] == kind
-            and _REGION_OF_SLUG.get(match.group(2)) == region
+            and match.group(2) == slug
             and int(match.group(3) or 1) == current + 1
         ):
             return f"{BASE}/{match.group(1)}/{match.group(2)}/puslapis/{current + 1}/"
     return None
+
+
+def _is_no_results_page(soup: BeautifulSoup) -> bool:
+    """aruodas's own "nothing found" block, which replaces the results list when a search is
+    empty (seen 2026-12-04 for Neringa land). Matched on the block's class AND its title text, so
+    a block page or a redesign never passes for an empty search."""
+    title = soup.select_one(".ar-empty .ar-empty__title")
+    return title is not None and "neradome" in title.get_text(" ", strip=True).lower()
 
 
 class Aruodas:
@@ -245,17 +269,26 @@ class Aruodas:
     def search_urls(
         self, types: tuple[ListingType, ...], region: str | None = "palanga"
     ) -> list[str]:
-        slug = CITY_SLUGS.get(region or "")
-        if slug is None:
-            return []
-        return [f"{BASE}/{CATEGORY_SLUGS[t]}/{slug}/" for t in types if t in CATEGORY_SLUGS]
+        slugs = [s for s in (CITY_SLUGS.get(region or ""), DISTRICT_SLUGS.get(region or "")) if s]
+        return [
+            f"{BASE}/{CATEGORY_SLUGS[t]}/{slug}/"
+            for slug in slugs  # the city first, then the district
+            for t in types
+            if t in CATEGORY_SLUGS
+        ]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
-        kind, region, current = _page_kind_and_number(page_url)
-        town = REGIONS[region].town
+        kind, slug, current = _page_kind_and_number(page_url)
+        region, is_district = _PLACE_OF_SLUG[slug]
+        town = (REGIONS[region].district_town if is_district else None) or REGIONS[region].town
         if soup.select_one(".list-search-v2") is None:
-            raise ValueError("aruodas.lt page has no results list (markup changed or blocked)")
+            if _is_no_results_page(soup):
+                raise NoResults(f"aruodas.lt has no ads for {page_url[:200]}")
+            raise ValueError(
+                "aruodas.lt page has no results list (markup changed, blocked, or a "
+                "no-results page we do not recognise yet)"
+            )
         listings: dict[str, RawListing] = {}
         raw = 0
         for row in soup.select("div.list-row-v2"):
@@ -268,7 +301,7 @@ class Aruodas:
                 flat = _project_flat(tr, kind, main) if main is not None else None
                 if flat is not None:
                     listings.setdefault(flat.source_id, flat)
-        return list(listings.values()), _next_url(soup, kind, region, current), raw
+        return list(listings.values()), _next_url(soup, kind, slug, current), raw
 
     def parse_detail(self, html: str, listing: RawListing) -> RawListing:
         """Add the coordinates from the "directions" link (`daddr=(lat, lon)`)."""

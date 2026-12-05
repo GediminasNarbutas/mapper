@@ -58,3 +58,33 @@ def test_catches_broker_names_in_free_text():
         "broker name in text"
     ]
     assert rules("BROKERĮ REDACTED AGENT Tel.: +37000000000 brokere Redacted Agent Palanga") == []
+
+
+def test_catches_phones_in_any_country_and_local_forms():
+    for text in (
+        "WhatsApp:: +1 514 6126237",
+        "call +44 (20) 7946 0958 now",
+        "+49-30-1234567",
+        "+370 612 34567",
+        "tel: 8 612 34567",
+        "mob. 8 612 34567",
+        "mob. (8-612) 34567",
+        "mob. 861234567",
+        '<a href="tel:+37061234567">x</a>',
+        '<a href="https://wa.me/37061234567">x</a>',
+        "whatsapp: 0037061234567",
+    ):
+        assert "phone" in rules(text), text
+
+
+def test_phone_placeholder_and_lookalikes_pass():
+    for text in (
+        '<a href="tel:+37000000000">+370 000 00000</a>',
+        "price 235,000 EUR (2,775 / m2) area 84.68",
+        "lat 55.9715 lng 21.0871 id 5079723",
+        "img/1234567890abcdef.jpg?v=550 p359133 id-5079723",
+        "https://x.lt/storage/24500518/conversions/1-big.jpg",
+        "tel: 112",
+        "+3 rooms",
+    ):
+        assert rules(text) == [], text

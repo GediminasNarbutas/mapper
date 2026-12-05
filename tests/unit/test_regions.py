@@ -44,10 +44,25 @@ def test_keys_and_aliases() -> None:
         ("Respublikos g., Panevėžys", "panevezys"),
         ("Klaipėdos pl., Palanga", "palanga"),  # a street named after Klaipėda
         ("Svencelė, Klaipėdos r.", None),  # district, not the city
-        ("Kauno r., Garliava", None),
         ("Namas Klaipėdos rajone", None),
-        ("Kauno rajone, Garliava", None),
+        ("Klaipėdos rajone, Gargždai", None),
         ("Klaipėdos raj.", None),
+        ("Klaipėdos r. sav.", None),
+        ("Šiaulių r.", None),
+        ("Panevėžio rajonas", None),
+        # Kaunas and Vilnius include their district municipality (B1)
+        ("Kauno r., Garliava", "kaunas"),
+        ("Kauno rajone, Garliava", "kaunas"),
+        ("Dvaro g., Garliava, Kauno r. sav.", "kaunas"),
+        ("Kauno rajono sav.", "kaunas"),
+        ("Kauno raj.", "kaunas"),
+        ("Kauno rj.", "kaunas"),  # another common abbreviation
+        ("Klaipėdos rj.", None),
+        ("Nemenčinė, Vilniaus r.", "vilnius"),
+        ("Vilniaus rajonas", "vilnius"),
+        ("Kauno g., Vilnius", "vilnius"),  # a street named after Kaunas, in Vilnius
+        ("Vilniaus g., Kaunas", "kaunas"),
+        ("Vilniaus g., Palanga", "palanga"),
         ("Vilniaus apskr.", None),
         ("Kauno apskritis", None),
         ("Klaipėdos sav.", None),
@@ -74,3 +89,34 @@ def test_geocode_box_surrounds_polygon() -> None:
     assert lat_min < 54.835 and lat_max > 54.955 and lon_min < 23.835 and lon_max > 24.03
     assert regions.in_any_box(54.9, 23.9)
     assert not regions.in_any_box(55.0, 22.5)
+
+
+def test_only_kaunas_and_vilnius_have_a_district() -> None:
+    districts = {k: r.district_town for k, r in regions.REGIONS.items() if r.district_town}
+    assert districts == {"vilnius": "Vilniaus r.", "kaunas": "Kauno r."}
+
+
+@pytest.mark.parametrize("key", ["kaunas", "vilnius"])
+def test_district_seed_is_simplified_and_covers_city_and_district(key: str) -> None:
+    ring = validate_polygon(regions.default_polygon(key))
+    assert len(ring) - 1 <= 60  # distinct vertices
+    towns = {  # a point in the city centre and a few district towns
+        "kaunas": [(23.9036, 54.8985), (23.87, 54.82), (23.58, 55.04), (24.07, 54.96)],
+        "vilnius": [(25.2797, 54.6872), (25.35, 54.84), (25.6, 54.55)],
+    }[key]
+    for lon, lat in towns:
+        assert point_in_polygon(lon, lat, ring), (key, lon, lat)
+    lat_min, lat_max, lon_min, lon_max = regions.geocode_box(key)  # the box follows the seed
+    assert all(lat_min < lat < lat_max and lon_min < lon < lon_max for lon, lat in towns)
+
+
+def test_district_seed_does_not_swallow_other_regions() -> None:
+    kaunas = validate_polygon(regions.default_polygon("kaunas"))
+    vilnius = validate_polygon(regions.default_polygon("vilnius"))
+    assert not point_in_polygon(21.1443, 55.7033, kaunas)  # Klaipeda
+    assert not point_in_polygon(
+        regions.REGIONS["kaunas"].lon, regions.REGIONS["kaunas"].lat, vilnius
+    )
+    assert not point_in_polygon(
+        regions.REGIONS["vilnius"].lon, regions.REGIONS["vilnius"].lat, kaunas
+    )

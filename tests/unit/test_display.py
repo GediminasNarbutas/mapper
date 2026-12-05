@@ -108,3 +108,29 @@ def test_disabled_display_yields_none() -> None:
 def test_display_name_is_exposed(fake_processes) -> None:
     with virtual_display(True, 5999) as shown:
         assert shown is not None and shown.name == ":99"
+
+
+def test_scrape_display_runs_xvfb_only_with_the_shared_screen(fake_processes) -> None:
+    proc = display_module.start_scrape_display()
+    try:
+        assert len(fake_processes.started) == 1  # no x11vnc, so no VNC password either
+        xvfb = fake_processes.started[0]
+        assert xvfb[0] == "Xvfb"
+        assert xvfb[1] == display_module.SCRAPE_DISPLAY_NAME != display_module.DISPLAY_NAME
+        assert xvfb[xvfb.index("-screen") + 2] == display_module.SCREEN
+        assert "tcp" in xvfb[xvfb.index("-nolisten") + 1]
+    finally:
+        display_module.stop_scrape_display(proc)
+
+
+def test_failed_xvfb_start_terminates_the_process(fake_processes, monkeypatch) -> None:
+    stopped = []
+    monkeypatch.setattr(display_module, "_stop", stopped.append)
+
+    def never_ready(*_a, **_k):
+        raise RuntimeError("Xvfb did not start")
+
+    monkeypatch.setattr(display_module, "_wait_until", never_ready)
+    with pytest.raises(RuntimeError):
+        display_module.start_scrape_display()
+    assert len(stopped) == 1 and stopped[0].args[0] == "Xvfb"

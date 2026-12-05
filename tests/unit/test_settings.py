@@ -128,3 +128,48 @@ def test_per_region_page_caps_are_parsed_from_the_environment() -> None:
 def test_per_region_page_cap_must_be_a_positive_integer(bad: str) -> None:
     with pytest.raises(SettingsError, match="SCRAPE_MAX_PAGES_VILNIUS"):
         load_settings({**GOOD, "SCRAPE_MAX_PAGES_VILNIUS": bad})
+
+
+def test_headed_sources_default_is_the_bot_protected_pair() -> None:
+    assert load_settings(dict(GOOD)).scrape_headed_sources == ("aruodas", "skelbiu")
+
+
+def test_headed_sources_empty_string_means_none() -> None:
+    assert load_settings({**GOOD, "SCRAPE_HEADED_SOURCES": ""}).scrape_headed_sources == ()
+
+
+def test_headed_sources_custom_list_is_trimmed_and_lowercased() -> None:
+    env = {**GOOD, "SCRAPE_HEADED_SOURCES": " Skelbiu , domoplius ,"}
+    assert load_settings(env).scrape_headed_sources == ("skelbiu", "domoplius")
+
+
+def test_unautomated_sources_default_is_aruodas() -> None:
+    assert load_settings(dict(GOOD)).scrape_unautomated_sources == ("aruodas",)
+
+
+def test_unautomated_sources_empty_string_means_none() -> None:
+    assert (
+        load_settings({**GOOD, "SCRAPE_UNAUTOMATED_SOURCES": ""}).scrape_unautomated_sources == ()
+    )
+
+
+def test_unautomated_sources_custom_list_is_trimmed_and_lowercased() -> None:
+    env = {**GOOD, "SCRAPE_UNAUTOMATED_SOURCES": " Aruodas , skelbiu ,"}
+    assert load_settings(env).scrape_unautomated_sources == ("aruodas", "skelbiu")
+
+
+def test_link_check_limits_default_and_override() -> None:
+    default = load_settings(GOOD)
+    assert (default.scrape_link_checks, default.scrape_link_checks_missing) == (20, 40)
+    custom = load_settings({**GOOD, "SCRAPE_LINK_CHECKS": "5", "SCRAPE_LINK_CHECKS_MISSING": "0"})
+    assert (custom.scrape_link_checks, custom.scrape_link_checks_missing) == (5, 0)
+    with pytest.raises(SettingsError):
+        load_settings({**GOOD, "SCRAPE_LINK_CHECKS": "many"})
+
+
+def test_link_no_rotation_sources_default_custom_and_empty() -> None:
+    assert load_settings(GOOD).scrape_link_no_rotation_sources == ("aruodas",)
+    custom = load_settings({**GOOD, "SCRAPE_LINK_NO_ROTATION_SOURCES": " Skelbiu, ,rinka "})
+    assert custom.scrape_link_no_rotation_sources == ("skelbiu", "rinka")
+    empty = load_settings({**GOOD, "SCRAPE_LINK_NO_ROTATION_SOURCES": ""})
+    assert empty.scrape_link_no_rotation_sources == ()

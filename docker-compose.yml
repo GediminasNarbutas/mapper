@@ -1,8 +1,19 @@
 services:
   app:
+    # Build through `bash scripts/build.sh`: it exports APP_VERSION / APP_COMMIT / APP_BUILT_AT (git
+    # describe, commit, UTC time), prints them, builds and adds the tag mapper:<version>. The image
+    # name itself is fixed, so a plain `docker compose up -d` (for example after editing .env, or
+    # Unraid's Compose Up button) always reuses the last built image, never a stale "unknown" one.
+    # A build without the script is labelled "unknown" and the app warns about it at startup.
+    # The running app reads its version from /app/BUILD_INFO inside the image, not from env.
+    image: mapper:local
     build:
       context: .
       dockerfile: docker/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:-unknown}
+        APP_COMMIT: ${APP_COMMIT:-unknown}
+        APP_BUILT_AT: ${APP_BUILT_AT:-unknown}
     env_file: .env
     environment:
       # Always /app/data inside the container, whatever DATA_DIR says in .env.
@@ -29,6 +40,15 @@ services:
       # folder does not exist Docker creates an empty one, which is harmless.
       - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
     shm_size: 1gb
+    # Resource caps, so a runaway Chromium cannot starve the rest of the server. A run keeps ONE
+    # Chromium open at a time (~300-700 MB; shm_size above only counts against the memory limit
+    # while Chromium really uses it), plus the app, Xvfb and x11vnc (small). memswap_limit equal
+    # to mem_limit means no swap beyond the limit. Raise via .env on big-city runs (see
+    # docs/DEPLOYMENT.md, Resource limits).
+    mem_limit: ${MEM_LIMIT:-2g}
+    memswap_limit: ${MEM_LIMIT:-2g}
+    cpus: ${CPU_LIMIT:-2.0}
+    pids_limit: ${PIDS_LIMIT:-2048}
     # Read-only root filesystem: only /app/data (volume) and these in-memory dirs are writable.
     # Chromium and Xvfb/x11vnc keep their scratch files in /tmp; Chromium's profile and cache
     # live under HOME=/app/data/home.

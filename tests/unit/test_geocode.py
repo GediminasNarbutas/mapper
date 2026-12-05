@@ -4,8 +4,9 @@ import httpx
 import pytest
 
 from app.db.connection import connect, migrate
+from app.scraping import geocode
 from app.scraping.base import RawListing
-from app.scraping.geocode import USER_AGENT, Geocoder, settlement_centroid
+from app.scraping.geocode import USER_AGENT, Geocoder, Throttle, lookup, settlement_centroid
 
 
 @pytest.fixture
@@ -214,3 +215,106 @@ def test_429_stops_nominatim_for_the_rest_of_the_run(conn) -> None:
     assert second is not None and second[2] == "approx"
     assert len(requests) == 1
     assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0
+
+
+def test_the_one_second_clock_is_shared_by_every_geocoder_in_the_process(conn, monkeypatch) -> None:
+    # A run's Geocoder and an API lookup are different instances but one Nominatim client as far
+    # as the usage policy is concerned: together they must stay under 1 request per second.
+    sleeps: list[float] = []
+    ticks = iter([10.0, 10.2, 11.0])
+    monkeypatch.setattr(geocode, "PROCESS_THROTTLE", Throttle(lambda: next(ticks), sleeps.append))
+    first = Geocoder(conn, httpx.Client(transport=httpx.MockTransport(Nominatim([hit()]))))
+    second = Geocoder(conn, httpx.Client(transport=httpx.MockTransport(Nominatim([hit()]))))
+    first.resolve(listing(address="A g., Palanga"))
+    second.resolve(listing(address="B g., Palanga"))
+    assert sleeps == [pytest.approx(0.8)]
+
+
+def api_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler), headers={"User-Agent": USER_AGENT})
+
+
+@pytest.fixture
+def no_wait(monkeypatch) -> None:
+    monkeypatch.setattr(geocode, "PROCESS_THROTTLE", Throttle(lambda: 0.0, lambda s: None))
+
+
+def test_lookup_returns_the_point_and_caches_it(conn, no_wait) -> None:
+    handler = Nominatim([hit(55.93, 21.07)])
+    assert lookup(conn, "Vytauto g. 5, Palanga", "palanga", api_client(handler)) == (55.93, 21.07)
+    assert lookup(conn, "vytauto g. 5, palanga", "palanga", api_client(Nominatim([]))) == (
+        55.93,
+        21.07,
+    )
+    assert handler.requests[0].headers["user-agent"] == "mapper-local/1.0"
+
+
+def test_lookup_without_a_hit_or_outside_the_region_is_none(conn, no_wait) -> None:
+    assert lookup(conn, "Nera g., Palanga", "palanga", api_client(Nominatim([[]]))) is None
+    far = Nominatim([hit(54.69, 25.28)])  # a namesake street in Vilnius
+    assert lookup(conn, "Vytauto g., Palanga", "palanga", api_client(far)) is None
+
+
+def test_lookup_survives_a_network_failure(conn, no_wait) -> None:
+    down = Nominatim([httpx.ConnectError("down")])
+    assert lookup(conn, "A g., Palanga", "palanga", api_client(down)) is None
+    assert conn.execute("SELECT COUNT(*) FROM geocode_cache").fetchone()[0] == 0
+
+
+# ---- districts (Kauno r. / Vilniaus r.) --------------------------------------------------------
+
+KAUNAS_CENTRE = (54.8985, 23.9036)
+GARLIAVA = (54.82, 23.87)  # inside the district part of the Kaunas seed
+JONAVA = (55.08, 24.28)  # inside the geocode box margin, outside the seed ring
+
+
+def test_district_text_never_falls_back_to_the_city_centre() -> None:
+    assert settlement_centroid("Dvaro g., Garliava, Kauno r.", None) is None
+    assert settlement_centroid("Nemenčinė, Vilniaus r.", "Namas") is None
+    assert settlement_centroid("Kaunas", None) == KAUNAS_CENTRE  # the city itself still works
+    assert settlement_centroid("Klaipėdos r.", None) is None  # as before
+    # A known settlement named beside the district still wins.
+    assert settlement_centroid("Šventoji, Kauno r.", None) == (56.0262, 21.0889)
+
+
+def test_district_listing_without_a_geocode_hit_is_not_placed_in_the_city(conn) -> None:
+    g = geocoder(conn, Nominatim([[]]))
+    raw = listing(address="Dvaro g., Garliava, Kauno r.", title="Garliava", region="kaunas")
+    assert g.resolve(raw) is None  # stored without a position, never shown as a city listing
+
+
+def test_every_sources_district_address_form_stays_out_of_the_city(conn) -> None:
+    forms = [
+        "Dvaro g., Garliava, Kauno r.",  # aruodas, kampas, skelbiu, domoplius-style
+        "Garliava, Kauno r.",  # rinka
+        "Kauno r.",
+    ]
+    for address in forms:
+        g = geocoder(conn, Nominatim([[]]))
+        assert g.resolve(listing(address=address, title="Namas", region="kaunas")) is None, address
+
+
+def test_district_hit_must_lie_inside_the_seed_not_just_the_box(conn) -> None:
+    far = [{"lat": str(JONAVA[0]), "lon": str(JONAVA[1])}]
+    g = geocoder(conn, Nominatim([far]))
+    raw = listing(address="Dvaro g., Jonava, Kauno r.", title="Namas", region="kaunas")
+    assert g.resolve(raw) is None  # in the box, outside the ring: a miss
+    near = [{"lat": str(GARLIAVA[0]), "lon": str(GARLIAVA[1])}]
+    g = geocoder(conn, Nominatim([near]))
+    result = g.resolve(
+        listing(address="Dvaro g., Garliava, Kauno r.", title="Namas", region="kaunas")
+    )
+    assert result == (*GARLIAVA, "geocoded")
+
+
+def test_city_addresses_keep_the_box_rule_only(conn) -> None:
+    far = [{"lat": str(JONAVA[0]), "lon": str(JONAVA[1])}]
+    g = geocoder(conn, Nominatim([far]))
+    result = g.resolve(listing(address="Dvaro g., Kaunas", region="kaunas"))
+    assert result == (*JONAVA, "geocoded")
+
+
+def test_district_in_the_title_does_not_veto_the_city_centre() -> None:
+    """Only the ADDRESS is judged for "Kauno r.": a title mentioning it proves little."""
+    assert settlement_centroid("Kaunas", "Namas Kauno r.") == KAUNAS_CENTRE
+    assert settlement_centroid("Garliava, Kauno r.", "Butas") is None  # the address still vetoes
