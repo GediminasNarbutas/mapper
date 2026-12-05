@@ -12,12 +12,13 @@ Other regions use their locative slug (`CITY_SLUGS`): kaune, vilniuje, klaipedoj
 panevezyje, neringoje. The slugs were read from the links on a live Kaunas page (2026-11-10); the
 Kaunas apartments page itself was loaded and parsed. House/land pages of the other cities are
 derived from the same pattern.
-Kaunas and Vilnius also include their district municipality (`DISTRICT_SLUGS`): the apartments
-links `/butai-kauno-rajone` and `/butai-vilniaus-rajone` were read from the live Kaunas page
-(2026-12-05). Only apartments are requested for districts: the house and land pages
-(`/namai-kauno-rajone`, `/sklypai-kauno-rajone`, ...) were NOT seen on the site and await
-confirmation (add them to `DISTRICT_PREFIXES` once a live check shows the links). City pages
-come first, then the district's; district cards get "Kauno r." / "Vilniaus r." as address town.
+Kaunas and Vilnius also include their district municipality (`DISTRICT_SLUGS`): the links
+`/butai-kauno-rajone` and `/butai-vilniaus-rajone` were read from the live Kaunas page (2026-12-05).
+The same day `/namai-kauno-rajone` and `/sklypai-kauno-rajone` were each loaded once (200, "Kauno r.
+sav., <village>, <street>" cards, `?page=N`); their pages link `/namai-vilniaus-rajone` and
+`/sklypai-vilniaus-rajone`, which were not loaded. Garden houses (`/sodo-namai-...`) have no
+district page requested. City pages come first, then the district's; district cards get "Kauno r." /
+"Vilniaus r." as address town, and the "<district> sav." prefix of the card is dropped.
 `/sodybos-palangoje` (homesteads) exists but was empty at the time of writing and is not requested.
 "Palangoje" covers Palanga, Šventoji, Monciškės, Kunigiškės and Vanagupė (the card says which).
 Pagination: `?page=N`, 18 ads per page; the "next" button stays on the last page but is `disabled`
@@ -76,10 +77,13 @@ SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
     for kind, prefixes in CATEGORY_PREFIXES.items()
 }
 # District municipalities (Kauno r. sav., Vilniaus r. sav.): the same paths with the district's
-# slug. Apartments only until the house/land district pages are confirmed (see module docstring).
+# slug. Kauno r. apartments/houses/land were loaded live 2026-12-05; the Vilniaus r. house and
+# land pages were only seen as links on those pages, not loaded (see the module docstring).
 DISTRICT_SLUGS: dict[str, str] = {"kaunas": "kauno-rajone", "vilnius": "vilniaus-rajone"}
 DISTRICT_PREFIXES: dict[ListingType, tuple[str, ...]] = {
     "apartment": ("/butai-",),
+    "house": ("/namai-",),
+    "land": ("/sklypai-",),
 }
 DISTRICT_SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
     (region, kind): tuple(prefix + slug for prefix in prefixes)
@@ -113,6 +117,8 @@ def _address(place: str, town: str = "Palanga") -> str | None:
     """'Šventoji, Mokyklos g.' -> 'Mokyklos g., Šventoji, Palanga' (street first, as geocoders
     like it, with the region's town appended). The card lists the settlement, then the street."""
     parts = [p.strip() for p in place.split(",") if p.strip()]
+    if parts and parts[0].endswith(" sav."):  # district cards: "Kauno r. sav., Drąseikiai, ..."
+        parts = parts[1:]
     if not parts:
         return None
     settlement, street = parts[0], ", ".join(parts[1:])

@@ -40,8 +40,11 @@ def test_kampas_urls() -> None:
         "https://www.kampas.lt/namai-kaune",
         "https://www.kampas.lt/sodo-namai-kaune",
         "https://www.kampas.lt/sklypai-kaune",
-        "https://www.kampas.lt/butai-kauno-rajone",  # the district comes after the city
-    ]  # district houses/land pages were not seen on the site: apartments only
+        # the district comes after the city; its house/land pages were loaded live 2026-12-05
+        "https://www.kampas.lt/butai-kauno-rajone",
+        "https://www.kampas.lt/namai-kauno-rajone",
+        "https://www.kampas.lt/sklypai-kauno-rajone",
+    ]
     slugs = {
         r: urls("kampas", r)[0].removeprefix("https://www.kampas.lt/butai-") for r in REGION_KEYS
     }
@@ -58,6 +61,7 @@ def test_capital_urls() -> None:
         f"{root}/kauno-m-sav/kaunas/namai",
         f"{root}/kauno-m-sav/kaunas/kotedzai",
         f"{root}/kauno-m-sav/kaunas/sklypai",
+        f"{root}/butai/kauno-r-sav",  # Kauno r. apartments, loaded live 2026-12-05
     ]
     assert urls("capital", "palanga")[0] == f"{root}/palangos-m-sav/palanga/butai"
     assert urls("capital", "vilnius")[0] == f"{root}/vilniaus-m-sav/vilnius/butai"
@@ -259,7 +263,11 @@ def test_district_urls_follow_the_city_urls() -> None:
     assert [parse_qs(urlsplit(u).query)["cities[]"] for u in urls("rinka", "vilnius")] == [
         ["2"], ["2"], ["2"], ["3"], ["3"], ["3"],
     ]  # fmt: skip
-    assert urls("kampas", "vilnius")[-1:] == ["https://www.kampas.lt/butai-vilniaus-rajone"]
+    assert urls("kampas", "vilnius")[-3:] == [
+        f"https://www.kampas.lt/{c}-vilniaus-rajone" for c in ("butai", "namai", "sklypai")
+    ]
+    capital_root = "https://www.capital.lt/lt/nekilnojamas-turtas/pirkti"
+    assert urls("capital", "kaunas")[-1:] == [f"{capital_root}/butai/kauno-r-sav"]  # city first
 
 
 @pytest.mark.parametrize("name", ["aruodas", "skelbiu", "kampas", "rinka"])
@@ -268,23 +276,30 @@ def test_only_kaunas_and_vilnius_get_district_urls(name: str) -> None:
         count = len(urls(name, region))
         has_district = region in ("kaunas", "vilnius")
         city_only = len(ALL) if name != "kampas" else len(ALL) + 1  # kampas: + garden houses
-        district_urls = 1 if name == "kampas" else len(ALL)  # kampas: apartments only
+        district_urls = len(ALL)
         expected = city_only + (district_urls if has_district else 0)
         assert count == expected, (name, region)
 
 
-@pytest.mark.parametrize("name", ["domoplius", "capital"])
-def test_sources_without_a_verified_district_url_stay_city_only(name: str) -> None:
-    """domoplius has no district landing page (only towns such as Garliava) and capital's path
-    slug of the district is unverified: neither generates a district URL."""
+def test_domoplius_has_no_district_url() -> None:
+    """domoplius has no district landing page (only towns such as Garliava)."""
     for region in ("kaunas", "vilnius"):
-        assert not any("rajon" in u or "r-sav" in u for u in urls(name, region))
+        assert not any("rajon" in u or "r-sav" in u for u in urls("domoplius", region))
     assert len(urls("domoplius", "kaunas")) == 3
-    assert len(urls("capital", "kaunas")) == 4
+
+
+def test_capital_district_url_only_for_the_verified_page() -> None:
+    """Only Kauno r. apartments were loaded live (2026-12-05); the other district pages follow
+    the same pattern but are not requested until a live check confirms them."""
+    kaunas = urls("capital", "kaunas")
+    assert len(kaunas) == 5 and [u for u in kaunas if "r-sav" in u] == [kaunas[-1]]
+    assert not any("r-sav" in u for u in urls("capital", "vilnius"))
+    assert len(urls("capital", "vilnius")) == 4
+    assert len(urls("capital", "palanga")) == 4
 
 
 def test_district_urls_use_only_robots_allowed_forms() -> None:
-    for name in ("aruodas", "skelbiu", "kampas", "rinka"):
+    for name in ("aruodas", "skelbiu", "kampas", "rinka", "capital"):
         for url in urls(name, "kaunas")[-3:]:
             query = set(parse_qs(urlsplit(url).query))
             assert query <= {
@@ -419,3 +434,48 @@ def test_district_addresses_of_every_source_do_not_land_in_the_city_when_unresol
             assert item.address and item.address.endswith("Kauno r."), (name, item.address)
             assert geocoder.resolve(item) is None, (name, item.address)
     conn.close()
+
+
+# ---- live district pages, 2026-12-05 (trimmed + redacted fixtures) -----------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "fixture", "ids"),
+    [
+        ("house", "list_houses_kauno_r.html", ["1085940", "1085336", "1085916", "1085912"]),
+        ("land", "list_land_kauno_r.html", ["1085595", "1085594", "1085475", "1085365"]),
+    ],
+)
+def test_kampas_district_house_and_land_pages(kind: str, fixture: str, ids: list[str]) -> None:
+    url = f"https://www.kampas.lt/{'namai' if kind == 'house' else 'sklypai'}-kauno-rajone"
+    assert url in urls("kampas", "kaunas")
+    listings, next_url, raw = kampas.SOURCE.parse_list(load("kampas", fixture), url)
+    assert raw == 4 and [item.source_id for item in listings] == ids
+    assert next_url == f"{url}?page=2"
+    assert all(item.type == kind and item.price_eur for item in listings)
+    # "Kauno r. sav., Drąseikiai, Šaltinėlio tak." -> street, village, the district's label.
+    assert all(item.address and item.address.endswith(", Kauno r.") for item in listings)
+    assert not any("sav." in (item.address or "") or "Kaunas" in item.address for item in listings)
+    assert listings[0].address in {
+        "Šaltinėlio tak., Drąseikiai, Kauno r.",
+        "Miško g., Viršužiglis, Kauno r.",
+    }
+
+
+def test_kampas_district_prefix_is_dropped_but_city_cards_are_unchanged() -> None:
+    assert kampas._address("Kauno r. sav., Vilkija, Kauno g.", "Kauno r.") == (
+        "Kauno g., Vilkija, Kauno r."
+    )
+    assert kampas._address("Centras, Kęstučio g.", "Kaunas") == "Kęstučio g., Centras, Kaunas"
+
+
+def test_rinka_district_page_cards_get_the_district_town() -> None:
+    url = rinka.SOURCE.search_urls(("apartment",), "kaunas")[1]
+    assert "cities%5B%5D=22" in url
+    listings, next_url, raw = rinka.SOURCE.parse_list(
+        load("rinka", "list_apartments_kauno_r.html"), url
+    )
+    assert raw == len(listings) == 3 and next_url is None
+    assert [item.source_id for item in listings] == ["5020562", "4986860", "4985804"]
+    assert all(item.address == "Kauno r." for item in listings)  # cards carry only the town
+    assert all(item.type == "apartment" for item in listings)

@@ -19,8 +19,15 @@ not requested. Pagination: `?page=N`, 20 per page, announced by `<a rel="next">`
 writing 69 apartments (4 pages), 49 houses (3), 37 plots (2), 1 cottage. About 10 page loads.
 Other regions swap the <municipality>/<city> part (`CITY_PATHS`); see the comment there for what
 was verified live. Districts: the live Kaunas page (2026-12-05) offers "Kauno r. sav." (id 63) and
-"Vilniaus r. sav." (id 462) only as a query filter (`locations_1[]=`); the path slug of a district
-(the `kauno-r-sav/...` guess) was not seen on the site, so no district URL is generated.
+"Vilniaus r. sav." (id 462) in its `locations_1[]` filter. Loading the site's own search form URL
+(`/lt/nekilnojamas-turtas?for_sale=1&estate_type=flat&luxury=-1&locations_1[]=63`) was answered
+with a redirect to `/lt/nekilnojamas-turtas/pirkti/butai/kauno-r-sav` (200, "Kauno r. sav.,
+<village> k., <street>" cards, `?page=N`, `rel="next"`), whose `<link rel="canonical">` is
+`.../pirkti/kauno-r-sav/butai`. `DISTRICT_PATHS` therefore requests ONLY that verified page
+(Kauno r. apartments). The house/land pages, the cottage page and everything of Vilniaus r. follow
+the same pattern (`.../namai/kauno-r-sav`, `.../vilniaus-r-sav`) but were NOT loaded, so they are
+not requested until a live check confirms them. A district card's address is "<street>, <village>,
+Kauno r." (`Region.district_town`).
 We never use the `per_page` option the page offers (a facet-like
 query parameter).
 
@@ -71,6 +78,11 @@ SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
     for region, city in CITY_PATHS.items()
     for kind, categories in CATEGORIES.items()
 }
+# District municipality pages (category first, then the district): verified 2026-12-05 for Kauno r.
+# apartments only, see the module docstring. The city URLs come first in `search_urls`.
+DISTRICT_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
+    ("kaunas", "apartment"): (f"{_ROOT}/butai/kauno-r-sav",),
+}
 IMAGE_HOSTS = (DOMAIN, "capitalcrm.lt")
 
 _ID = re.compile(r"-p(\d+)$")
@@ -90,22 +102,30 @@ def _num(text: str) -> float:
     return float(text.replace(",", "."))
 
 
-def _kind_of(page_url: str) -> tuple[ListingType, str]:
-    """(type, region key) of one of our own category URLs."""
+def _kind_of(page_url: str) -> tuple[ListingType, str, bool]:
+    """(type, region key, is it a district page) of one of our own category URLs."""
     path = urlsplit(page_url).path.rstrip("/")
     for (region, kind), paths in SEARCH_PATHS.items():
         if path in paths:
-            return kind, region
+            return kind, region, False
+    for (region, kind), paths in DISTRICT_PATHS.items():
+        if path in paths:
+            return kind, region, True
     raise ValueError(f"not a capital.lt category url: {page_url[:200]}")
 
 
-def _address(place: str, region: str = "palanga") -> str | None:
+def _address(place: str, region: str = "palanga", district: bool = False) -> str | None:
     """'Palangos m. sav., Palangos m., Kunigiškės, Vaivorykštės g.' -> 'Vaivorykštės g.,
     Kunigiškės, Palanga'; 'Kauno m. sav., Kauno m., Centras, Kęstučio g.' -> 'Kęstučio g.,
     Centras, Kaunas'. Parts after the municipality and the "<City> m." unit are the settlement
-    (optional) and the street; the region's town is appended as the name the geocoder knows."""
-    town = REGIONS[region].town
+    (optional) and the street; the region's town is appended as the name the geocoder knows.
+    District cards have no "<City> m." unit: 'Kauno r. sav., Užliedžių k., Ryto g.' -> 'Ryto g.,
+    Užliedžių k., Kauno r.' (the district's own label: the geocoder must not look in the city)."""
     parts = [p.strip() for p in place.split(",") if p.strip()]
+    if district:
+        label = REGIONS[region].district_town or REGIONS[region].town
+        return ", ".join([*reversed(parts[1:]), label])
+    town = REGIONS[region].town
     local = [p for p in parts[2:] if p != town]
     if len(parts) < 3 or not local:
         return town if region_of_text(place) == region else None
@@ -118,7 +138,9 @@ def _price(card: Tag) -> int | None:
     return int(digits) if digits else None
 
 
-def _to_listing(card: Tag, kind: ListingType, region: str) -> RawListing | None:
+def _to_listing(
+    card: Tag, kind: ListingType, region: str, district: bool = False
+) -> RawListing | None:
     classes = card.get("class", [])
     if any(c.removeprefix("realty-status-") in _UNAVAILABLE for c in classes):
         return None
@@ -153,7 +175,7 @@ def _to_listing(card: Tag, kind: ListingType, region: str) -> RawListing | None:
         area_m2=area,
         plot_ares=plot,
         rooms=rooms,
-        address=_address(place, region),
+        address=_address(place, region, district),
         thumbnail_url=thumb
         if thumb and any(is_https_on_domain(thumb, host) for host in IMAGE_HOSTS)
         else None,
@@ -169,17 +191,24 @@ class Capital:
     def search_urls(
         self, types: tuple[ListingType, ...], region: str | None = "palanga"
     ) -> list[str]:
-        return [BASE + path for t in types for path in SEARCH_PATHS.get((region or "", t), ())]
+        return [
+            BASE + path
+            for table in (SEARCH_PATHS, DISTRICT_PATHS)  # the city first, then the district
+            for t in types
+            for path in table.get((region or "", t), ())
+        ]
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
         if soup.select_one(".realty-items") is None:
             raise ValueError("capital.lt page has no results block (markup changed)")
-        kind, region = _kind_of(page_url)
+        kind, region, district = _kind_of(page_url)
         listings: dict[str, RawListing] = {}
         cards = soup.select(".realty-items a.realty-item")
         for card in cards:
-            if (parsed := _to_listing(card, kind, region)) and parsed.source_id not in listings:
+            if (
+                parsed := _to_listing(card, kind, region, district)
+            ) and parsed.source_id not in listings:
                 listings[parsed.source_id] = parsed
         nxt = soup.select_one('a[rel="next"][href]')
         next_url = urljoin(page_url, str(nxt["href"])) if nxt else None
@@ -191,8 +220,10 @@ class Capital:
         """Link check: a `realty-status-<x>` class of THIS listing's object ("sold"/"rented" =
         gone). Cards of related ads (`<a href>`) are ignored, and a status element only counts
         when it belongs to the listing itself: it, an ancestor or a descendant is `id="item-<id>"`
-        or links to `...-p<id>`. UNVERIFIED on a live ended detail page (the saved detail pages
-        are trimmed and show no status class), so without that id match the answer is None."""
+        or links to `...-p<id>`. Checked 2026-12-05 on a live ALIVE detail page
+        (detail_full_alive.html): its own object carries no status class, only the related-ad cards
+        do (with other ids), so the answer is None. No ended/sold page was seen (no capital
+        listing was marked removed), so the "sold" side stays UNVERIFIED against live markup."""
         soup = BeautifulSoup(html, "html.parser")
         own_id = f"item-{source_id}"
         own_link = re.compile(rf"-p{re.escape(source_id)}(?!\d)")

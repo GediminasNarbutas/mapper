@@ -18,7 +18,13 @@ _Q = r"(?:&quot;|\")"  # JSON may be HTML-escaped inside a data-page attribute
 _IMAGE_TLDS = {"png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "css", "js"}
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+([A-Za-z]{2,})")
-_PHONE = re.compile(r"\+370[\s-]?[\d][\d\s-]{6,}")
+_SEP = r"[\s.\-()]*"
+# Any international number (+<country code>, at least 8 digits in all), a Lithuanian local one
+# ("8 6xx xxxxx", "86xxxxxxx", "(8-6xx) xxxxx") and whatever follows tel:, wa.me/ or "whatsapp".
+_PHONE_INTL = re.compile(rf"(?<![\w+])\+\d{_SEP}(?:\d{_SEP}){{7,}}")
+_PHONE_LOCAL = re.compile(r"(?<![\w.,/=-])\(?8[\s-]?\)?[\s-]?6\d{2}\)?[\s-]?\d{2}[\s-]?\d{3}(?!\d)")
+_PHONE_LINK = re.compile(r"(?:tel:|wa\.me/|whatsapp[\w:=/ ]{0,12}?)\s*(\+?[\d\s().\-]{7,})", re.I)
+_PHONE_PLACEHOLDER = "37000000000"
 _JSON_FIELD = re.compile(
     rf"{_Q}(seller|agent|broker|manager|consultant|author|author_name|owner|contact_person)"
     rf"{_Q}\s*:\s*{_Q}(.*?){_Q}",
@@ -55,9 +61,11 @@ def scan_text(text: str) -> list[tuple[int, str]]:
     for m in _EMAIL.finditer(text):
         if m.group().lower() != "redacted@example.com" and m.group(2).lower() not in _IMAGE_TLDS:
             hit(m, "email")
-    for m in _PHONE.finditer(text):
-        if re.sub(r"[\s-]", "", m.group()) != "+37000000000":
-            hit(m, "phone")
+    for pattern in (_PHONE_INTL, _PHONE_LOCAL, _PHONE_LINK):
+        for m in pattern.finditer(text):
+            digits = re.sub(r"\D", "", m.group(m.lastindex or 0))
+            if len(digits) >= 8 and digits != _PHONE_PLACEHOLDER:
+                hit(m, "phone")
     for m in _JSON_FIELD.finditer(text):
         if not _is_placeholder(m.group(2)):
             hit(m, f"field:{m.group(1).lower()}")

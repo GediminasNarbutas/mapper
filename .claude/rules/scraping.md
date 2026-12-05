@@ -37,9 +37,13 @@
   then the district's. District URLs (verified 2026-12-05 from the sites' own links/markup, one
   load per site): aruodas `kauno-rajone`/`vilniaus-rajone` (owner-confirmed), skelbiu
   `cities=63`/`466` (owner-supplied), kampas `-kauno-rajone`/`-vilniaus-rajone`, rinka
-  `cities[]=22`/`3`. kampas district pages are apartments only (house/land district pages are
-  unconfirmed, so none are requested). domoplius (no district landing page, only towns) and capital (path slug
-  unknown; only a query filter exists) have NO district URLs: do not guess them. A district
+  `cities[]=22`/`3`. kampas also has `/namai-` and `/sklypai-` `kauno-rajone` (each page loaded
+  once, 2026-12-05; the `vilniaus-rajone` links were seen on those pages but not loaded). capital
+  has the district as `.../pirkti/butai/kauno-r-sav` (reached via the site's own search form URL
+  with `locations_1[]=63`, loaded once 2026-12-05; ids Kauno r. 63, Vilniaus r. 462): only that
+  Kauno r. apartments page is requested, the other capital district pages (houses, land, Vilniaus
+  r.) are unverified and not requested. domoplius (no district landing page, only towns) has NO
+  district URLs: do not guess them. A district
   with no ads of a type is a normal empty search (`NoResults`). No city-versus-district dedupe
   veto: border suburbs are listed inconsistently.
 - Dedupe groups only listings of the same region. Discord messages carry a `[Region]` tag.
