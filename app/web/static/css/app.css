@@ -606,7 +606,17 @@ body.resizing {
   display: block;
   width: 100%;
   height: 8px;
-  accent-color: var(--tint);
+  /* iOS system green (dark variant: the app is dark). accent-color paints the native bar; the
+     pseudo-element rules below only take effect if appearance: none is ever set. */
+  accent-color: #30d158;
+}
+
+#run-progress-bar::-webkit-progress-value {
+  background-color: #30d158;
+}
+
+#run-progress-bar::-moz-progress-bar {
+  background-color: #30d158;
 }
 
 #run-progress-text {

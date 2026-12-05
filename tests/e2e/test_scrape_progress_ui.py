@@ -144,11 +144,16 @@ def test_finishing_phase_shows_a_full_bar(page: Page, server: str) -> None:
     assert page.eval_on_selector("#run-progress-bar", "b => b.value === b.max") is True
 
 
+def bar_state(page: Page) -> tuple[float, float]:
+    return page.eval_on_selector("#run-progress-bar", "b => [b.value, b.max]")
+
+
 def test_rescrape_after_captcha_drops_the_n_of_m_framing(page: Page, server: str) -> None:
+    # The re-scrape is an extra planned step: all 3 jobs are done, the extra one is running.
     progress = {
-        "run_id": 1, "total": 3, "done": 3,
-        "current": {"source": "aruodas", "region": "palanga", "page": 3, "max_pages": 20,
-                    "listings": 40},
+        "run_id": 1, "total": 3, "done": 3, "extra_total": 1, "extra_done": 0,
+        "current": {"source": "aruodas", "region": "palanga", "phase": "rescrape", "page": 3,
+                    "max_pages": 20, "listings": 40},
         "waiting_captcha": [], "stopping": False, "finishing": False,
     }  # fmt: skip
     serve_progress(page, progress)
@@ -156,6 +161,87 @@ def test_rescrape_after_captcha_drops_the_n_of_m_framing(page: Page, server: str
     expect(page.locator("#run-progress-text")).to_have_text(
         "re-scraping aruodas (Palanga) after CAPTCHA · page 3/20 · 40 listings"
     )
+    value, maximum = bar_state(page)
+    assert maximum == 4 and 3 < value < 4  # never full while the re-scrape runs
+
+
+def test_waiting_for_captcha_after_all_jobs_is_not_a_full_bar(page: Page, server: str) -> None:
+    progress = {
+        "run_id": 1, "total": 1, "done": 1, "extra_total": 1, "extra_done": 0, "current": None,
+        "waiting_captcha": ["aruodas"], "stopping": False, "finishing": False,
+    }  # fmt: skip
+    serve_progress(page, progress)
+    page.goto(server + "/")
+    expect(page.locator("#run-progress-text")).to_contain_text("waiting for CAPTCHA: aruodas")
+    value, maximum = bar_state(page)
+    assert value < maximum
+
+
+def test_bar_never_goes_backwards_within_a_run(page: Page, server: str) -> None:
+    progress = {
+        "run_id": 1, "total": 1, "done": 0, "extra_total": 0, "extra_done": 0,
+        "current": {"source": "skelbiu", "region": "palanga", "phase": "scraping", "page": 10,
+                    "max_pages": 20, "listings": 50},
+        "waiting_captcha": [], "stopping": False, "finishing": False,
+    }  # fmt: skip
+    serve_progress(page, progress)
+    page.goto(server + "/")
+    expect(page.locator("#run-progress-text")).to_contain_text("page 10/20")
+    first, _ = bar_state(page)
+    assert 0.4 < first < 0.6  # half of one job's pages
+    progress["current"]["page"] = 2  # e.g. the next phase restarts its own counter
+    expect(page.locator("#run-progress-text")).to_contain_text("page 2/20", timeout=10_000)
+    assert bar_state(page)[0] == first
+
+
+def test_bar_fraction_does_not_drop_when_max_grows(page: Page, server: str) -> None:
+    progress = {
+        "run_id": 1, "total": 1, "done": 1, "extra_total": 1, "extra_done": 0,
+        "current": {"source": "skelbiu", "region": None, "phase": "checking_links",
+                    "links_checked": 9, "links_total": 10},
+        "waiting_captcha": [], "stopping": False, "finishing": False,
+    }  # fmt: skip
+    serve_progress(page, progress)
+    page.goto(server + "/")
+    expect(page.locator("#run-progress-text")).to_contain_text("checking links 9/10")
+    value, maximum = bar_state(page)
+    before = value / maximum
+    progress["extra_total"] = 3  # a CAPTCHA re-scrape was planned meanwhile
+    progress["current"]["links_checked"] = 1
+    expect(page.locator("#run-progress-text")).to_contain_text(
+        "checking links 1/10", timeout=10_000
+    )
+    value, maximum = bar_state(page)
+    assert maximum == 4 and value / maximum >= before - 1e-9
+
+
+def test_link_check_uses_links_checked_as_partial(page: Page, server: str) -> None:
+    progress = {
+        "run_id": 1, "total": 1, "done": 1, "extra_total": 1, "extra_done": 0,
+        "current": {"source": "skelbiu", "region": None, "phase": "checking_links",
+                    "links_checked": 5, "links_total": 10},
+        "waiting_captcha": [], "stopping": False, "finishing": False,
+    }  # fmt: skip
+    serve_progress(page, progress)
+    page.goto(server + "/")
+    expect(page.locator("#run-progress-text")).to_contain_text("checking links 5/10")
+    value, maximum = bar_state(page)
+    assert maximum == 2 and abs(value - 1.5) < 0.01
+
+
+def test_progress_bar_is_ios_green(page: Page, server: str) -> None:
+    serve_progress(
+        page,
+        {"run_id": 1, "total": 2, "done": 1, "current": None, "waiting_captcha": [],
+         "stopping": False, "finishing": False},
+    )  # fmt: skip
+    page.goto(server + "/")
+    expect(page.locator("#run-progress-text")).to_have_text("1 of 2 sources")
+    # Chrome does not report the colour of its internal fill element, so the computed
+    # accent-color (which the fill, ::-webkit-progress-value and ::-moz-progress-bar share) is
+    # checked.
+    green = page.eval_on_selector("#run-progress-bar", "b => getComputedStyle(b).accentColor")
+    assert green == "rgb(48, 209, 88)"  # #30D158
 
 
 def test_run_of_another_region_keeps_the_bar_and_labels_the_rows(page: Page, server: str) -> None:

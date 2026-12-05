@@ -7,6 +7,8 @@ vertex dragging only exist in the browser, and unit tests cannot see them.
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.e2e.conftest import settled_center
+
 pytestmark = pytest.mark.e2e
 
 
@@ -24,10 +26,7 @@ def test_polygon_is_shown_edited_saved_and_persisted(page: Page, server: str) ->
 
     page.click("#btn-edit")
     vertices = page.locator(".leaflet-marker-icon.marker-icon:not(.marker-icon-middle)")
-    expect(vertices.first).to_be_visible()
-    box = vertices.first.bounding_box()
-    assert box is not None
-    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    x, y = settled_center(page, vertices)
     page.mouse.move(x, y)
     page.mouse.down()
     page.mouse.move(x + 20, y + 20, steps=8)
@@ -52,9 +51,7 @@ def test_cancel_discards_changes(page: Page, server: str) -> None:
     original = area_coordinates(page, server)
     page.click("#btn-edit")
     vertices = page.locator(".leaflet-marker-icon.marker-icon:not(.marker-icon-middle)")
-    box = vertices.first.bounding_box()
-    assert box is not None
-    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    x, y = settled_center(page, vertices)
     page.mouse.move(x, y)
     page.mouse.down()
     page.mouse.move(x + 30, y + 30, steps=10)
@@ -85,9 +82,7 @@ def test_reset_to_default_restores_the_seed_as_a_new_version(page: Page, server:
 
     page.click("#btn-edit")
     vertices = page.locator(".leaflet-marker-icon.marker-icon:not(.marker-icon-middle)")
-    box = vertices.first.bounding_box()
-    assert box is not None
-    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    x, y = settled_center(page, vertices)
     page.mouse.move(x, y)
     page.mouse.down()
     page.mouse.move(x + 30, y + 30, steps=10)

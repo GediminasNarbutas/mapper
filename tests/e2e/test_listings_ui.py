@@ -354,6 +354,18 @@ def test_version_is_in_the_top_bar(page: Page, server: str) -> None:
     assert page.locator("#run-panel #build-version").count() == 0
 
 
+@pytest.mark.parametrize("size", [(1690, 1280), (1280, 800)])
+def test_version_label_is_visible_at_desktop_widths(page: Page, server: str, size) -> None:
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    open_map(page, server)
+    label = page.locator("#toolbar #build-version")
+    expect(label).to_be_visible()
+    box = label.bounding_box()
+    # Fully inside the window: not pushed off the right edge or clipped by the toolbar.
+    assert box["width"] > 20 and box["x"] >= 0 and box["x"] + box["width"] <= size[0]
+    assert 0 <= box["y"] and box["y"] + box["height"] <= size[1]
+
+
 def test_scrape_now_handles_409(page: Page, server: str, dialogs: list[str]) -> None:
     # The real scraper must never run in a test, so the POST is answered by the test itself.
     page.route(

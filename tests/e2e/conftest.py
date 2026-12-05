@@ -172,3 +172,25 @@ def touch_drag(page: Page, start: tuple[float, float], end: tuple[float, float],
         )
     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
     cdp.detach()
+
+
+def settled_center(page: Page, locator) -> tuple[float, float]:  # noqa: ANN001 - Locator
+    """Centre of `locator` once it has stopped moving (same spot over several frames in a row).
+
+    The map can still be animating (fit-to-polygon zoom) or resizing (the toolbar swaps buttons
+    when editing starts) when an element first appears; a drag aimed at the first position then
+    grabs nothing. Waiting for a stable position is the real condition, not a fixed sleep."""
+    locator.first.wait_for(state="visible")
+    last = None
+    stable = 0
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        box = locator.first.bounding_box()
+        page.evaluate("() => new Promise((resolve) => requestAnimationFrame(resolve))")
+        if box is not None:
+            now = (round(box["x"] + box["width"] / 2, 1), round(box["y"] + box["height"] / 2, 1))
+            stable = stable + 1 if now == last else 0
+            last = now
+            if stable >= 5:
+                return now
+    raise AssertionError(f"{locator} kept moving for 10 s")

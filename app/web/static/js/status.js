@@ -23,6 +23,10 @@
     return "/captcha/" + encodeURIComponent(site) + (token ? "#t=" + encodeURIComponent(token) : "");
   }
 
+  // Highest bar fraction shown for the run being displayed (see renderProgress).
+  let shownRunId = null;
+  let shownFraction = 0;
+
   let polling = false;
   let stopping = false; // a stop was sent; the run ends after its current page
 
@@ -85,20 +89,35 @@
       progressText.textContent = "starting…";
       return;
     }
-    // The job in progress counts partly, by pages loaded of the cap (the cap is an upper bound,
-    // so this is held below a full step; the bar never goes backwards).
+    // The job in progress counts partly: list pages loaded of the cap, or listing pages opened
+    // of the link-check targets. The cap is an upper bound (a crawl often stops early), so the
+    // partial is held below a full step. Re-scrapes after a CAPTCHA and link checks are extra
+    // steps the server adds to the bar (extra_*), so it is not full while they are ahead.
     const now = progress.current;
-    const partial = now && now.max_pages ? Math.min(now.page / now.max_pages, 0.9) : 0;
-    progressBar.max = Math.max(progress.total, 1);
-    progressBar.value = Math.min(progress.done + partial, progressBar.max);
+    let partial = 0;
+    if (now && now.phase === "checking_links") {
+      partial = now.links_total ? Math.min(now.links_checked / now.links_total, 0.9) : 0;
+    } else if (now && now.max_pages) {
+      partial = Math.min(now.page / now.max_pages, 0.9);
+    }
+    const steps = progress.total + (progress.extra_total || 0);
+    const finished = progress.done + (progress.extra_done || 0);
+    progressBar.max = Math.max(steps, 1);
+    // Never backwards within a run: a later poll may report fewer pages (next job, next phase),
+    // or a larger max (a CAPTCHA re-scrape was added). The fraction is remembered, not the value.
+    if (shownRunId !== progress.run_id) {
+      shownRunId = progress.run_id;
+      shownFraction = 0;
+    }
+    shownFraction = Math.max(shownFraction, Math.min(finished + partial, progressBar.max) / progressBar.max);
+    progressBar.value = shownFraction * progressBar.max;
     const parts = [];
     if (progress.finishing) {
       progressBar.value = progressBar.max;
       parts.push("finishing…");
     } else {
-      // done == total with a job current: a CAPTCHA was solved and its site is scraped again.
       const checking = now && now.phase === "checking_links";
-      const rescrape = now && !checking && progress.done >= progress.total;
+      const rescrape = now && now.phase === "rescrape"; // CAPTCHA solved, site scraped again
       if (!rescrape) parts.push(progress.done + " of " + progress.total + " sources");
       if (progress.stopping) {
         parts.push("stopping…");

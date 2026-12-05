@@ -2,6 +2,7 @@
 object tells how far the run is (jobs done, current job, page, listings)."""
 
 import copy
+import dataclasses
 import threading
 
 import pytest
@@ -220,4 +221,85 @@ def test_resolve_rescrape_shows_the_row_running(settings, conn) -> None:
     go(solving, two_sources(), WatchingFetcher({"blocked"}), notifier=RecordingNotifier())
     assert states and states[0][0] == "running"
     assert states[0][1]["current"]["source"] == "blocked"
-    assert states[0][1]["done"] == states[0][1]["total"]
+    snap = states[0][1]
+    assert snap["current"]["phase"] == "rescrape"
+    # The re-scrape is an extra planned step still ahead, so the bar cannot be full.
+    assert snap["done"] == snap["total"]
+    assert snap["extra_done"] < snap["extra_total"] == 1
+
+
+@pytest.fixture
+def before_finish(monkeypatch) -> list:
+    """Progress snapshots taken after the last job and CAPTCHA handling but BEFORE finishing()
+    forces every counter full, so a missed settle shows up (the final notifier call is too late)."""
+    seen: list = []
+    original = runner._group_and_filter_events
+
+    def spy(conn, result):
+        seen.append(runner.progress.snapshot())
+        return original(conn, result)
+
+    monkeypatch.setattr(runner, "_group_and_filter_events", spy)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("solve_enabled", "action", "link_checks"),
+    [
+        (True, "done", 0),  # solved: re-scraped
+        (True, "cancel", 0),  # solve cancelled
+        (False, "done", 0),  # solving switched off: only an alert
+        (True, "done", 5),  # with link checks too
+        (False, "done", 5),
+    ],
+)
+def test_every_planned_step_is_settled_before_finishing(
+    settings, conn, before_finish, solve_enabled, action, link_checks
+) -> None:
+    from app.scraping.captcha import registry
+    from tests.unit.test_runner_solve import SolveFetcher, two_sources
+
+    registry.clear()
+    cfg = dataclasses.replace(
+        settings, captcha_solve_enabled=solve_enabled, scrape_link_checks=link_checks
+    )
+    go(cfg, two_sources(), SolveFetcher({"blocked"}, action=action), notifier=RecordingNotifier())
+    snap = before_finish[0]
+    assert snap["finishing"] is False
+    assert snap["done"] == snap["total"]
+    assert snap["extra_done"] == snap["extra_total"] >= 1  # at least the parked source's step
+
+
+def test_link_check_is_planned_up_front_and_settles(
+    settings, conn, monkeypatch, before_finish
+) -> None:
+    """One source with a link check is two steps from the very first snapshot, so the bar's max
+    never grows mid-run (that made it jump backwards)."""
+    check_url = "https://fake.lt/listing/1"
+    monkeypatch.setattr(
+        runner,
+        "_link_targets",
+        lambda ctx, src: [{"id": 1, "url": check_url, "source_id": "a1", "removed_at": None}],
+    )
+    fetcher = SpyFetcher(conn)
+    on = dataclasses.replace(settings, scrape_link_checks=5)
+    go(on, [source("one", ["a1"])], fetcher)
+    first, *_ = fetcher.snapshots
+    assert first["total"] == 1 and first["extra_total"] == 1  # planned before any page loads
+    check = fetcher.snapshots[-1]  # the listing page opened by the link check
+    assert fetcher.calls[-1][1] == check_url
+    assert check["current"]["phase"] == "checking_links"
+    assert check["total"] == check["done"]
+    assert check["extra_total"] == 1 and check["extra_done"] == 0
+    assert before_finish[0]["extra_total"] == before_finish[0]["extra_done"] == 1
+
+
+def test_link_check_step_settles_without_targets_and_is_off_when_disabled(
+    settings, conn, before_finish
+) -> None:
+    on = dataclasses.replace(settings, scrape_link_checks=5)
+    go(on, [source("one", ["a1"])])  # no targets in an empty db
+    assert before_finish[0]["finishing"] is False
+    assert before_finish[0]["extra_total"] == before_finish[0]["extra_done"] == 1
+    go(settings, [source("one", ["a1"])])  # both limits 0 in test settings
+    assert before_finish[1]["extra_total"] == before_finish[1]["extra_done"] == 0

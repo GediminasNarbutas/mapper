@@ -284,6 +284,8 @@ def test_latest_reports_progress_while_running(client, auth, gate) -> None:
             "run_id": run_id,
             "total": 4,
             "done": 0,
+            "extra_total": 0,
+            "extra_done": 0,
             "current": {
                 "source": "domoplius",
                 "region": "palanga",

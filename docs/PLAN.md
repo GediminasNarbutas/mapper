@@ -137,7 +137,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 - [x] skelbiu.lt: fixtures + parser + tests. robots: only `category_id` and `cities=121` query params used (`keywords`, `orderBy`, `detailsSearch`, `mod=ajax`, `/ajax/` never); next URL rebuilt from the fixed pattern; no coordinates exist, so no detail fetch
 - [x] Block markers: PerimeterX (`access to this page has been denied`, `px-captcha-wrapper`); `g-recaptcha`/`h-captcha` now count only on small pages (aruodas detail pages embed a reCAPTCHA form)
 - [x] Live smoke tests (one headless load each, persistent profile): both got HTTP 403, so the runner records `blocked` and the manual-solve flow applies; the tests skip with that reason
-- [ ] Verify the manual-solve flow end to end on a real aruodas/skelbiu challenge in the running app (headed noVNC solve, then a scrape that stores listings). Needs the owner after deploying: procedure in `docs/TESTING.md` section 6
+- [x] Verify the manual-solve flow end to end on a real aruodas/skelbiu challenge in the running app (headed noVNC solve, then a scrape that stores listings). Confirmed by the owner on 2026-12-05 from a PC browser and from a phone (secret solve link), scrapes stored listings with no source errors
 - **Acceptance:** fixtures green; live listings stored, or a solved CAPTCHA followed by stored listings (open: needs the real manual solve)
 - **Review:** `ecc:code-reviewer`
 

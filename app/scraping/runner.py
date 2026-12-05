@@ -128,12 +128,18 @@ class Progress:
         self._lock = threading.Lock()
         self._state: dict[str, Any] | None = None
 
-    def begin(self, run_id: int, total: int) -> None:
+    def begin(self, run_id: int, total: int, extra_total: int = 0) -> None:
         with self._lock:
             self._state = {
                 "run_id": run_id,
                 "total": total,
                 "done": 0,  # jobs finished with any status (ok/partial/failed/blocked/stopped)
+                # Work that is only known once the planned jobs run: the re-scrape of a source
+                # parked for a CAPTCHA and each link check. Counted apart from total/done (the
+                # "N of M sources" text stays true) but part of the bar, so it is never full
+                # while this work is still ahead.
+                "extra_total": extra_total,  # link checks are planned here, up front
+                "extra_done": 0,
                 "current": None,
                 "waiting_captcha": [],  # sources whose solve window is open right now
                 "finishing": False,  # jobs are over; closing browsers, notifying
@@ -148,15 +154,32 @@ class Progress:
         as its own phase so the UI does not fall back to "starting…" until the lock is freed."""
         with self._lock:
             if self._state is not None:
-                self._state.update(done=self._state["total"], current=None, finishing=True)
+                self._state.update(
+                    done=self._state["total"],
+                    extra_done=self._state["extra_total"],
+                    current=None,
+                    finishing=True,
+                )
 
-    def job_started(self, source: str, region: str | None) -> None:
+    def extra_planned(self, count: int = 1) -> None:
+        with self._lock:
+            if self._state is not None:
+                self._state["extra_total"] += count
+
+    def extra_done(self, count: int = 1) -> None:
+        with self._lock:
+            if self._state is not None and count > 0:
+                self._state["extra_done"] += count
+
+    def job_started(self, source: str, region: str | None, phase: str = "scraping") -> None:
         with self._lock:
             if self._state is not None:
                 self._state["current"] = {
                     "source": source,
                     "region": region,
-                    "phase": "scraping",  # or "checking_links" (see link_check_started)
+                    # "rescrape" = again after a solved CAPTCHA; or "checking_links" (see
+                    # link_check_started)
+                    "phase": phase,
                     "page": 0,  # list pages loaded so far (of max_pages, a cap, not a forecast)
                     "max_pages": 0,
                     "listings": 0,
@@ -806,6 +829,8 @@ def _check_links(ctx: _Context, source: Source) -> None:
                     "event=link_check_blocked site=%s reason=%r", source.name, exc.reason
                 )
                 return
+            except RunStopped:  # a stop is not a failed page: end the whole check
+                raise
             except Exception as exc:  # noqa: BLE001 - one bad page gives no verdict
                 logger.warning(
                     "event=link_check site=%s id=%r verdict=none reason=%r",
@@ -884,6 +909,7 @@ class _Parked:
     reason: str
     jobs: list[tuple[str | None, int, int]] = field(default_factory=list)  # region, row id, index
     unsolved: str = ""  # why the solve ended without a retry (set by _solve_blocked_source)
+    rescrapes_counted: int = 0  # re-scrapes already reported to the progress bar
 
 
 def _solve_blocked_source(
@@ -926,11 +952,13 @@ def _solve_blocked_source(
                 ctx.region = region
                 repo.start_run_source(ctx.conn, row_id)  # shown as scraping again
                 res = SourceResult(name=source.name, region=region)
-                progress.job_started(source.name, region)
+                progress.job_started(source.name, region, phase="rescrape")
                 try:
                     _attempt_source(ctx, source, res)  # in the headed context, cookies now valid
                 finally:
                     progress.clear_current()
+                    progress.extra_done()
+                    parked.rescrapes_counted += 1
                 if res.status == "blocked":
                     parked.unsolved = "blocked again after the solve"
                     if position == 0:
@@ -979,6 +1007,43 @@ def _mark_stopped(ctx: _Context, entry: _Parked, solved_positions: set[int]) -> 
         res.status = "stopped"
         res.error = f"{STOPPED_MESSAGE} (was blocked: {entry.reason})"[:ERROR_MAX_CHARS]
         _record_source(ctx, run_source_id, res)
+
+
+def _handle_parked(
+    ctx: _Context, entry: _Parked, notifier: Notifier, result: RunResult, settings: Settings
+) -> None:
+    """After all jobs: let a human solve a blocked source and re-scrape it (or explain why not)."""
+    if stop_requested():
+        _mark_stopped(ctx, entry, solved_positions=set())
+        return
+    if not settings.captcha_solve_enabled:
+        notifier.captcha_needed(entry.source.name, entry.reason, solve_enabled=False)
+        return
+    try:
+        solved = _solve_blocked_source(ctx, entry, notifier)
+    except Exception as exc:  # noqa: BLE001 - e.g. no display tools: stays blocked
+        logger.exception("event=solve_failed site=%r", entry.source.name)
+        # The whole text is stored under ERROR_MAX_CHARS, so the exception gets what the
+        # short prefix leaves (the CDP attach error carries its debug-file path early).
+        prefix = f"{entry.reason[:60]} — the CAPTCHA window could not open ({type(exc).__name__}: "
+        text = prefix + f"{exc}"[: ERROR_MAX_CHARS - len(prefix) - 1] + ")"
+        _explain_unsolved(ctx, entry, set(), text, replace=True)
+        try:
+            notifier.failure(f"{entry.source.name} CAPTCHA window", text)
+        except Exception:  # noqa: BLE001 - the alert is best effort
+            logger.exception("event=solve_failed_notify site=%r", entry.source.name)
+        return
+    for position, new_res in solved or []:
+        _region, run_source_id, index = entry.jobs[position]
+        result.sources[index] = new_res
+        _record_source(ctx, run_source_id, new_res)
+    solved_positions = {p for p, _ in solved or []}
+    if stop_requested():  # released a waiting solve, or stopped the re-scrape midway
+        _mark_stopped(ctx, entry, solved_positions=solved_positions)
+    elif entry.unsolved:
+        _explain_unsolved(
+            ctx, entry, solved_positions, entry.unsolved.replace("timeout", "timed out")
+        )
 
 
 def run_scrape(settings: Settings, sources: list[Source], trigger: str, **kwargs: Any) -> RunResult:
@@ -1049,7 +1114,10 @@ def _run_scrape(
             result.sources.append(SourceResult(name=source.name, region=region))
             rows.append(repo.create_run_source(conn, run_id, source.name, region, "pending"))
         ctx.row_ids = rows
-        progress.begin(run_id, len(jobs))
+        # Each source's link check is one planned step from the start (a step added later would
+        # shrink the bar), settled in the loop below whether or not the check really runs.
+        link_checks_on = settings.scrape_link_checks > 0 or settings.scrape_link_checks_missing > 0
+        progress.begin(run_id, len(jobs), len(last_job) if link_checks_on else 0)
         for index, (source, region) in enumerate(jobs):
             try:
                 res, run_source_id = result.sources[index], rows[index]
@@ -1062,6 +1130,7 @@ def _run_scrape(
                     res.status, res.error = "blocked", "skipped: source blocked earlier in this run"
                     _record_source(ctx, run_source_id, res)
                     parked[source.name].jobs.append((region, run_source_id, index))
+                    progress.extra_planned()  # its re-scrape, if the CAPTCHA gets solved
                     progress.job_done()
                     continue
                 ctx.region = region
@@ -1077,48 +1146,22 @@ def _run_scrape(
                         res.error or "blocked",
                         [(region, run_source_id, index)],
                     )
+                    progress.extra_planned()
             finally:
                 if last_job[source.name] == index:
                     try:
                         _check_links(ctx, source)
                     except Exception:  # noqa: BLE001 - the check is a bonus, never fails the run
                         logger.exception("event=link_check_failed site=%s", source.name)
+                    if link_checks_on:
+                        progress.extra_done()  # once per source: this is its last job
                     _release_browser(fetcher, source.name)
         for entry in parked.values():
-            if stop_requested():
-                _mark_stopped(ctx, entry, solved_positions=set())
-                continue
-            if not settings.captcha_solve_enabled:
-                notifier.captcha_needed(entry.source.name, entry.reason, solve_enabled=False)
-                continue
             try:
-                solved = _solve_blocked_source(ctx, entry, notifier)
-            except Exception as exc:  # noqa: BLE001 - e.g. no display tools: stays blocked
-                logger.exception("event=solve_failed site=%r", entry.source.name)
-                # The whole text is stored under ERROR_MAX_CHARS, so the exception gets what the
-                # short prefix leaves (the CDP attach error carries its debug-file path early).
-                prefix = (
-                    f"{entry.reason[:60]} — the CAPTCHA window could not open "
-                    f"({type(exc).__name__}: "
-                )
-                text = prefix + f"{exc}"[: ERROR_MAX_CHARS - len(prefix) - 1] + ")"
-                _explain_unsolved(ctx, entry, set(), text, replace=True)
-                try:
-                    notifier.failure(f"{entry.source.name} CAPTCHA window", text)
-                except Exception:  # noqa: BLE001 - the alert is best effort
-                    logger.exception("event=solve_failed_notify site=%r", entry.source.name)
-                continue
-            for position, new_res in solved or []:
-                _region, run_source_id, index = entry.jobs[position]
-                result.sources[index] = new_res
-                _record_source(ctx, run_source_id, new_res)
-            solved_positions = {p for p, _ in solved or []}
-            if stop_requested():  # released a waiting solve, or stopped the re-scrape midway
-                _mark_stopped(ctx, entry, solved_positions=solved_positions)
-            elif entry.unsolved:
-                _explain_unsolved(
-                    ctx, entry, solved_positions, entry.unsolved.replace("timeout", "timed out")
-                )
+                _handle_parked(ctx, entry, notifier, result, settings)
+            finally:
+                # Jobs of this source that were not re-scraped (unsolved, stopped) are over too.
+                progress.extra_done(len(entry.jobs) - entry.rescrapes_counted)
         try:
             _group_and_filter_events(conn, result)
         except Exception:  # noqa: BLE001 - a dedupe problem must not lose the run's results
