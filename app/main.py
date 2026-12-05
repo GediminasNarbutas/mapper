@@ -41,8 +41,8 @@ def seed_default_area(conn: sqlite3.Connection) -> None:
 
 
 def log_build_version(settings: Settings) -> None:
-    """First log line of every start: which build is this. An image without a version was not
-    built through scripts/build.sh, so it may be stale; that deserves a warning."""
+    """First log line of every start: which build is this. An image without a version was
+    built from a copy git could not read, so it may be stale; that deserves a warning."""
     log.info(
         "event=startup version=%s commit=%s built_at=%s",
         settings.app_version,
@@ -52,7 +52,7 @@ def log_build_version(settings: Settings) -> None:
     if settings.in_container and settings.app_version == "unknown":
         log.warning(
             "event=build_version_unknown hint=%s",
-            "image_built_without_scripts/build.sh;_rebuild_with_it_to_know_what_is_running",
+            "no_usable_.git_at_build_time;_build_from_a_git_checkout_or_with_scripts/build.sh",
         )
 
 

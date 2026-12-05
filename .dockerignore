@@ -1,8 +1,10 @@
+# .git is NOT listed: the throwaway buildinfo stage of docker/Dockerfile reads the version from
+# it. The final image never copies it.
 .env
 .env.*
 !.env.example
-.git
-.gitignore
+# .git/config can hold a token in a remote URL and git does not need it to name the version.
+.git/config
 .claude
 .vscode
 .venv

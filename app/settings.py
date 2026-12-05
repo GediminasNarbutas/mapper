@@ -148,8 +148,8 @@ class Settings:
     # blocked source without any browser, "headed" also opens a real headed browser.
     # Never settable through the HTTP API.
     test_fake_block: str = ""
-    # Build identity, baked into the image as /app/BUILD_INFO by scripts/build.sh. "dev" = running
-    # from a source checkout, "unknown" = an image built without the script.
+    # Build identity, baked into the image as /app/BUILD_INFO (docker/buildinfo.sh). "dev" =
+    # running from a source checkout, "unknown" = an image built from a copy without git.
     app_version: str = "dev"
     app_commit: str = "unknown"
     app_built_at: str = "unknown"

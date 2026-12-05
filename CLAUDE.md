@@ -112,7 +112,7 @@ uv run pytest -m e2e                 browser tests
 uv run python scripts/check_fixtures.py
 uv run ruff check . && uv run ruff format --check .
 bash scripts/build.sh                build + start the container with its git version baked in (APP_PORT=8081 if 8080 is taken);
-                                     plain `docker compose up -d --build` works but labels the image "unknown"
+                                     plain `docker compose up -d --build` also records the version, without OCI labels/tag
 ```
 
 ## Don'ts

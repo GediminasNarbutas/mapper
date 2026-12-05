@@ -1,9 +1,13 @@
 """Build version: settings, the authenticated /api/version, the startup log, the build script."""
 
 import logging
+import os
+import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -136,3 +140,95 @@ def test_build_script_and_dockerfile_carry_the_version() -> None:
     assert "image: mapper:local" in compose
     assert "image: mapper:${" not in compose
     assert "docker tag mapper:local" in script
+
+
+# ---- docker/buildinfo.sh: a plain `docker compose up --build` knows its version too ----------
+
+SH = shutil.which("sh")
+GIT = shutil.which("git")
+needs_sh = pytest.mark.skipif(SH is None or GIT is None, reason="needs sh and git")
+
+
+def buildinfo(src: Path, **env: str) -> dict[str, str]:
+    base = {k: v for k, v in os.environ.items() if not k.startswith("APP_")}
+    out = subprocess.run(  # noqa: S603 - our own script, fixed arguments
+        [str(SH), str(ROOT / "docker" / "buildinfo.sh"), src.as_posix()],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**base, **env},
+    ).stdout
+    return dict(line.split("=", 1) for line in out.splitlines())
+
+
+def tagged_repo(path: Path) -> str:
+    """A tiny repository with one file that goes into the image and one that does not."""
+
+    def git(*args: str) -> str:
+        identity = ("-c", "user.name=t", "-c", "user.email=redacted@example.com")
+        done = subprocess.run(  # noqa: S603 - fixed arguments in a temp folder
+            [str(GIT), *identity, "-C", str(path), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    for name in ("app/main.py", "docs/notes.md"):
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text("one\n", encoding="utf-8")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "one")
+    git("tag", "m1")
+    return git("rev-parse", "HEAD")
+
+
+@needs_sh
+def test_build_info_comes_from_git_without_build_args(tmp_path: Path) -> None:
+    head = tagged_repo(tmp_path)
+    info = buildinfo(tmp_path, APP_VERSION="unknown", APP_COMMIT="unknown", APP_BUILT_AT="unknown")
+    assert (info["version"], info["commit"]) == ("m1", head)
+    assert info["built_at"].endswith("Z") and info["built_at"].startswith("20")
+
+
+@needs_sh
+def test_dirty_only_when_something_in_the_image_changed(tmp_path: Path) -> None:
+    tagged_repo(tmp_path)
+    (tmp_path / "docs" / "notes.md").unlink()  # .dockerignore hides docs: not a change
+    assert buildinfo(tmp_path)["version"] == "m1"
+    (tmp_path / "app" / "main.py").write_text("two\n", encoding="utf-8")
+    assert buildinfo(tmp_path)["version"] == "m1-dirty"
+
+
+@needs_sh
+def test_a_new_file_in_the_image_is_dirty_but_an_ignored_one_is_not(tmp_path: Path) -> None:
+    tagged_repo(tmp_path)
+    (tmp_path / ".git" / "info" / "exclude").write_text("*.log\n", encoding="utf-8")
+    (tmp_path / "app" / "run.log").write_text("x", encoding="utf-8")
+    assert buildinfo(tmp_path)["version"] == "m1"
+    (tmp_path / "app" / "new.py").write_text("x", encoding="utf-8")
+    assert buildinfo(tmp_path)["version"] == "m1-dirty"
+
+
+@needs_sh
+def test_build_args_win_over_git(tmp_path: Path) -> None:
+    tagged_repo(tmp_path)
+    info = buildinfo(tmp_path, APP_VERSION="v9", APP_COMMIT="c0ffee", APP_BUILT_AT="t")
+    assert info == {"version": "v9", "commit": "c0ffee", "built_at": "t"}
+
+
+@needs_sh
+def test_a_copy_without_git_stays_unknown(tmp_path: Path) -> None:
+    info = buildinfo(tmp_path, GIT_CEILING_DIRECTORIES=str(tmp_path.parent))
+    assert (info["version"], info["commit"]) == ("unknown", "unknown")
+
+
+def test_git_history_reaches_only_the_throwaway_stage() -> None:
+    ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert ".git" not in ignored and ".env" in ignored and "secrets" in ignored
+    assert ".git/config" in ignored and ".gitignore" not in ignored  # git needs the ignore rules
+    dockerfile = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
+    final = dockerfile[dockerfile.rindex("\nFROM ") :]
+    assert "COPY . " not in final and ".git " not in final
+    assert "COPY --from=buildinfo /BUILD_INFO /app/BUILD_INFO" in final

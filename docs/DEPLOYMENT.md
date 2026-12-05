@@ -190,9 +190,9 @@ compromise; the LAN-only exposure and the read-only container remain the primary
 Either in the UI: **Docker** tab -> Compose -> **Add New Stack** -> name `mapper`, then open the
 stack's gear icon -> **Edit Stack** -> **Compose File** and enter
 `/mnt/user/appdata/mapper-src/docker-compose.yml` as the project directory
-(Compose Manager versions differ; if in doubt use SSH), then **Compose Up**. Note: the button
-builds without a version, so the image shows `unknown` (and the app logs a warning). Use SSH and
-`bash scripts/build.sh` when you want the version recorded.
+(Compose Manager versions differ; if in doubt use SSH), then **Compose Up**. The button records
+the version too, as long as the folder is a git checkout; only the image labels and the extra
+`mapper:<version>` tag need `bash scripts/build.sh`.
 
 Or over SSH, which is the most predictable:
 
@@ -273,13 +273,12 @@ bash scripts/build.sh          # prints "Building mapper <version>" and, at the 
 docker image prune -f        # drop the superseded image layers
 ```
 
-The version (git describe, commit, build time) is in the image labels, an extra image tag
-(`docker images mapper`; compose itself runs `mapper:local`), `docker compose logs app | grep
-event=startup`, and the UI under **Scrape now**. It is not on `/health`. A plain
-`docker compose up -d --build` still works but shows `unknown` (and logs a warning); an SMB copy
-without `.git`, or a git that refuses the folder (`dubious ownership`: run
-`git config --global --add safe.directory "$PWD"`), also builds as `unknown`. The running app reads
-the version from a file inside the image, so `.env` cannot change it.
+The version (git describe, commit, build time) is shown in `docker compose logs app | grep
+event=startup` and in the UI under **Scrape now**; it is not on `/health`. Any build from a git
+checkout records it, including a plain `docker compose up -d --build`. `bash scripts/build.sh`
+also sets the image labels and the extra tag `mapper:<version>` (`docker images mapper`; compose
+itself runs `mapper:local`). An SMB copy without `.git` builds as `unknown` (and logs a warning).
+The running app reads the version from a file inside the image, so `.env` cannot change it.
 
 (SMB install: copy the new files over the old ones, then the last two commands.) Database
 migrations run automatically at startup. Check `docker compose ps` and `/health` afterwards.
