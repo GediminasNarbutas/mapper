@@ -157,7 +157,7 @@ uv run pytest
 | domoplius.lt | working | all regions (city path slugs); no district pages (the site only has towns) |
 | pajuriobustai.lt | working | Palanga only; address from the detail page; no coordinates exist (geocoded) |
 | kurortont.lt | working | Palanga only; sold cards skipped; geocoded |
-| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown); district: Kauno r. apartments only (other district pages unverified) |
+| capital.lt | working | coordinates from the detail page; all regions except Neringa (path slug unknown); districts: Kauno r. and Vilniaus r. (flats, houses, land) |
 | ntpulsas.lt | working | whole catalogue crawled once per run; region from the address/coordinates (Palanga, Klaipėda, Neringa) |
 | rinka.lt | working | the site's own city filter (ids per region, plus Kauno r. / Vilniaus r.); geocoded |
 | kampas.lt | working | coordinates from the detail page; locative path slugs per region (+ `-kauno-rajone`, `-vilniaus-rajone` for apartments, houses and land) |

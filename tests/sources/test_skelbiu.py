@@ -187,3 +187,16 @@ def test_page_without_results_raises() -> None:
 def test_mobile_site_raises_a_clear_error(url: str) -> None:
     with pytest.raises(ValueError, match="mobile site.*1280 px"):
         SOURCE.parse_list("<html><body>mobile</body></html>", url)
+
+
+def test_kauno_r_district_page() -> None:
+    """Loaded live 2026-12-05 in a visible window (trimmed to five cards)."""
+    url = f"{BASE}/skelbimai/?category_id=41&cities=63"
+    listings, next_url, raw = SOURCE.parse_list(load("list_butai_kauno_r.html"), url)
+    assert raw == len(listings) == 5
+    assert next_url == f"{BASE}/skelbimai/2?category_id=41&cities=63"
+    first = listings[0]
+    assert first.source_id == "87889816" and first.type == "apartment"
+    assert first.address == "Akacijų al., Kulautuvos mstl., Kauno r."
+    assert (first.price_eur, first.area_m2, first.rooms) == (54000, 67.03, 3)
+    assert all(item.address and item.address.endswith(", Kauno r.") for item in listings)

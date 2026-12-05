@@ -136,7 +136,8 @@ from pathlib import Path  # noqa: E402
 from app.scraping.sources import ALL_SOURCES  # noqa: E402
 
 FIXTURES = Path(__file__).parents[1] / "sources" / "fixtures"
-ALL_FIXTURES = sorted(FIXTURES.glob("*/*.html"))
+# `detail_gone_*` pages are real ENDED listings; their source tests expect a verdict.
+ALL_FIXTURES = sorted(p for p in FIXTURES.glob("*/*.html") if "_gone_" not in p.name)
 
 
 @pytest.mark.parametrize("path", ALL_FIXTURES, ids=lambda p: f"{p.parent.name}/{p.name}")
@@ -188,26 +189,6 @@ def test_pajuriobustai_slug_change_is_alive_through_the_body_postid() -> None:
     other = '<html><body class="single postid-5"><h1>Namas</h1></body></html>'
     assert linkcheck.judge(source, url, "20071", page(other, url=moved)) is not None
     assert linkcheck.judge(source, url, "20071", page(other, url=url)) is None  # same path
-
-
-def test_capital_hook_reads_the_listings_own_status_not_related_cards() -> None:
-    capital = ALL_SOURCES["capital"]
-    hook = capital.listing_gone
-    sold = '<div id="item-5" class="realty-view realty-status-sold"><h1>Butas</h1></div>'
-    assert hook(f"<body>{sold}</body>", "5") == "status: sold"
-    assert hook(f"<body>{sold}</body>", "6") is None  # somebody else's object
-    wrapped = '<div id="item-5"><div class="realty-status-rented"></div></div>'
-    assert hook(wrapped, "5") == "status: rented"  # the id on an ancestor
-    linked = '<div class="realty-status-sold"><a href="/lt/butas-p5">x</a></div>'
-    assert hook(linked, "5") == "status: sold"  # a link carrying the id inside
-    assert hook(linked, "55") is None
-    anonymous = '<div class="realty-view realty-status-sold"></div>'
-    assert hook(anonymous, "5") is None  # no id match: unverifiable, so alive
-    main = '<div id="item-5" class="realty-status-"></div>'
-    card = '<a href="/x-p9" id="item-9" class="realty-item realty-status-sold"></a>'
-    assert hook(f"<body>{main}{card}</body>", "5") is None  # only the card is sold
-    assert hook('<div id="item-5" class="realty-status-reserved"></div>', "5") is None
-    assert hook("<p>nothing</p>", "5") is None
 
 
 def test_the_postid_is_found_deep_in_a_big_page() -> None:

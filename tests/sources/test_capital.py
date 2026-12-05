@@ -175,15 +175,58 @@ def test_full_alive_detail_page_is_not_gone() -> None:
     assert is_alive(SOURCE, ALIVE_URL, "187909", page)
 
 
-def test_a_sold_status_on_the_listings_own_object_is_gone() -> None:
-    html = '<div class="realty-status-sold" id="item-187909">x</div>'
-    assert SOURCE.listing_gone(html, "187909") == "status: sold"
-    assert SOURCE.listing_gone(html, "1879") is None  # another id
+def test_a_real_sold_detail_page_is_gone() -> None:
+    """Loaded live 2026-12-05 (trimmed): the page keeps status 200 and an ordinary title; only the
+    gallery sticker and the "Statusas" row of the info table say it is sold."""
+    html = load("detail_gone_sold.html")
+    url = (
+        "https://www.capital.lt/lt/parduodamas-namas-pranciskoniu-5-oji-g-15-"
+        "pranciskoniu-vs-12557-kvm-ploto-p359072"
+    )
+    assert SOURCE.listing_gone(html, "359072") == "status: sold"
+    page = FetchedPage(url=url, status=200, html=html)
+    assert judge(SOURCE, url, "359072", page) == "status: sold"
+
+
+def test_only_the_listings_own_status_counts() -> None:
+    def info(status: str) -> str:
+        return (
+            f'<table><tr class="realty-info-line"><td>Statusas</td><td>{status}</td></tr></table>'
+        )
+
+    assert SOURCE.listing_gone(info("Parduotas"), "1") == "status: sold"
+    assert SOURCE.listing_gone(info("Parduota"), "1") == "status: sold"
+    assert SOURCE.listing_gone(info("Išnuomotas"), "1") == "status: rented"
+    assert SOURCE.listing_gone(info("Aktyvus"), "1") is None
+    assert SOURCE.listing_gone(info("Rezervuotas"), "1") is None  # may come back on the market
+    related = f'<div class="realty-similars">{info("Parduotas")}</div>'
+    assert SOURCE.listing_gone(info("Aktyvus") + related, "1") is None
+    sticker = (
+        '<div class="realty-sticker realty-sticker-sold"><span>Parduotas objektas</span></div>'
+    )
+    assert SOURCE.listing_gone(sticker, "1") == "status: sold"
+    assert SOURCE.listing_gone(f'<div class="realty-similars">{sticker}</div>', "1") is None
 
 
 # ---- Kauno r. sav. (district) apartments, loaded live 2026-12-05 -----------------------------
 
 DISTRICT_URL = "https://www.capital.lt/lt/nekilnojamas-turtas/pirkti/butai/kauno-r-sav"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "category", "kind"),
+    [
+        ("list_houses_vilniaus_r.html", "namai", "house"),
+        ("list_land_vilniaus_r.html", "sklypai", "land"),
+    ],
+)
+def test_vilnius_district_pages_get_vilniaus_r_addresses(fixture, category, kind) -> None:
+    url = f"https://www.capital.lt/lt/nekilnojamas-turtas/pirkti/vilniaus-r-sav/{category}"
+    listings, next_url, raw = SOURCE.parse_list(load(fixture), url)
+    assert raw == 4 and listings
+    assert next_url == f"{url}?page=2"
+    assert all(item.type == kind for item in listings)
+    assert all(item.address and item.address.endswith(", Vilniaus r.") for item in listings)
 
 
 def test_district_page_gets_kauno_r_addresses() -> None:

@@ -222,6 +222,19 @@ def test_no_personal_data_in_parsed_fields() -> None:
         assert not re.search(r"\+?370\d{6}|\b86\d{7}\b", text)
 
 
+def test_kauno_r_district_page() -> None:
+    """Loaded live 2026-12-05 in a visible window (trimmed to five cards, developer blocks cut)."""
+    url = f"{BASE}/butai/kauno-rajone/"
+    listings, next_url, _ = SOURCE.parse_list(load("list_butai_kauno_r.html"), url)
+    assert len(listings) == 5
+    assert next_url == f"{BASE}/butai/kauno-rajone/puslapis/2/"
+    first = listings[0]
+    assert first.source_id == "1-3708228" and first.type == "apartment"
+    assert first.address == "Šiaudinės g., Raudondvario k., Kauno r."
+    assert (first.price_eur, first.area_m2, first.rooms) == (184870, 86.3, 3)
+    assert all(item.address and item.address.endswith(", Kauno r.") for item in listings)
+
+
 def test_page_without_results_raises() -> None:
     blocked = "<html><head><title>Access to this page has been denied</title></head></html>"
     with pytest.raises(ValueError):
