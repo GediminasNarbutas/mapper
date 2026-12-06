@@ -68,7 +68,15 @@ def test_capital_urls() -> None:
     assert urls("capital", "palanga")[0] == f"{root}/palangos-m-sav/palanga/butai"
     assert urls("capital", "vilnius")[0] == f"{root}/vilniaus-m-sav/vilnius/butai"
     assert urls("capital", "klaipeda")[0] == f"{root}/klaipedos-m-sav/klaipeda/butai"
-    assert urls("capital", "neringa") == []  # slug unknown: not guessed
+    # Neringa has no city level; flats, houses and land were loaded live (2026-12-06), cottages not.
+    assert urls("capital", "neringa") == [
+        f"{root}/neringos-sav/{c}" for c in ("butai", "namai", "sklypai")
+    ]
+    for region, city in (
+        ("siauliai", "siauliu-m-sav/siauliai"),
+        ("panevezys", "panevezio-m-sav/panevezys"),
+    ):
+        assert urls("capital", region)[0] == f"{root}/{city}/butai"  # flats loaded live 2026-12-06
 
 
 def test_rinka_urls() -> None:

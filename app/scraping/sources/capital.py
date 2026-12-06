@@ -50,30 +50,40 @@ from bs4 import BeautifulSoup, Tag
 
 from app.core.regions import REGIONS, region_of_text
 from app.core.urls import is_https_on_domain
-from app.scraping.base import ListingType, RawListing
+from app.scraping.base import ListingType, NoResults, RawListing
 
 DOMAIN = "capital.lt"
 BASE = f"https://www.{DOMAIN}"
 _ROOT = "/lt/nekilnojamas-turtas/pirkti"
 # <municipality>/<city> path of each region. Kaunas was loaded live (2026-11-10: "Parduodami butai
-# Kaune"); vilniaus-m-sav/vilnius and klaipedos-m-sav/klaipeda are links on that page; siauliai and
-# panevezys follow the same "<genitive>-m-sav" pattern but are NOT verified. Neringa's slug is
-# unknown, so it is not supported (listings from the other sources still cover it).
+# Kaune"); vilniaus-m-sav/vilnius and klaipedos-m-sav/klaipeda are links on that page. Loaded
+# live on 2026-12-06 (owner-supplied link for Neringa): siauliu-m-sav/siauliai/butai (12 cards,
+# "Parduodami butai Šiauliuose") and panevezio-m-sav/panevezys/butai (12 cards). Neringa is a
+# municipality without a city level: neringos-sav/{butai,namai,sklypai} (20 flats, 7 houses, all
+# "Neringos sav., Neringos m., <street>"; land was an empty search). Only the flat page of Šiauliai
+# and Panevėžys was loaded, the other categories follow the same pattern.
 CITY_PATHS: dict[str, str] = {
     "palanga": "palangos-m-sav/palanga",
+    "neringa": "neringos-sav",
     "vilnius": "vilniaus-m-sav/vilnius",
     "kaunas": "kauno-m-sav/kaunas",
     "klaipeda": "klaipedos-m-sav/klaipeda",
     "siauliai": "siauliu-m-sav/siauliai",
     "panevezys": "panevezio-m-sav/panevezys",
 }
+# Category pages never loaded live, so not requested (Neringa's cottages).
+_NOT_LOADED = {("neringa", "kotedzai")}
 CATEGORIES: dict[ListingType, tuple[str, ...]] = {
     "apartment": ("butai",),
     "house": ("namai", "kotedzai"),
     "land": ("sklypai",),
 }
 SEARCH_PATHS: dict[tuple[str, ListingType], tuple[str, ...]] = {
-    (region, kind): tuple(f"{_ROOT}/{city}/{category}" for category in categories)
+    (region, kind): tuple(
+        f"{_ROOT}/{city}/{category}"
+        for category in categories
+        if (region, category) not in _NOT_LOADED
+    )
     for region, city in CITY_PATHS.items()
     for kind, categories in CATEGORIES.items()
 }
@@ -101,6 +111,7 @@ _POINT = re.compile(r"var point = \{\s*lat:\s*(-?\d+(?:\.\d+)?),\s*lng:\s*(-?\d+
 # Rough Lithuania bounds: reject obviously broken coordinates from the page.
 _LAT_RANGE, _LON_RANGE = (53.8, 56.5), (20.9, 26.9)
 _UNAVAILABLE = ("sold", "rented")
+_NO_ADS = "Objektų nerasta"  # the results block of an empty search (loaded: Neringa land)
 # Beginnings of the "Statusas" values of an ended listing (Parduotas/Parduota, Išnuomotas/...).
 _ENDED_STATUS = {"parduot": "sold", "išnuomot": "rented"}
 
@@ -210,6 +221,9 @@ class Capital:
         if soup.select_one(".realty-items") is None:
             raise ValueError("capital.lt page has no results block (markup changed)")
         kind, region, district = _kind_of(page_url)
+        empty = soup.select_one(".realty-items .realty-no-items")
+        if not soup.select(".realty-items a.realty-item") and empty and _NO_ADS in empty.get_text():
+            raise NoResults(f"capital.lt has no ads for {page_url[:200]}")  # e.g. Neringa land
         listings: dict[str, RawListing] = {}
         cards = soup.select(".realty-items a.realty-item")
         for card in cards:

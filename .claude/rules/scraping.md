@@ -45,6 +45,7 @@
   district URLs: do not guess them. A district
   with no ads of a type is a normal empty search (`NoResults`). No city-versus-district dedupe
   veto: border suburbs are listed inconsistently.
+- capital city pages beyond Palanga/Kaunas/Vilnius: Neringa has no city level: `neringos-sav/{butai,namai,sklypai}` (owner-supplied link; flats, houses and land each loaded once, 2026-12-06; land was an empty search, `NoResults`; cottages not requested). Šiauliai and Panevėžys flats loaded once each, 2026-12-06 (`siauliu-m-sav/siauliai`, `panevezio-m-sav/panevezys`).
 - Dedupe groups only listings of the same region. Discord messages carry a `[Region]` tag.
 
 ## Anti-bot handling — "polite + manual solve"
