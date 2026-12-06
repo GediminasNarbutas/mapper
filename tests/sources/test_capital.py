@@ -241,3 +241,36 @@ def test_district_page_gets_kauno_r_addresses() -> None:
     assert (first.rooms, first.area_m2) == (2, 53.93)
     assert all(item.address and item.address.endswith(", Kauno r.") for item in listings)
     assert all("Kaunas" not in (item.address or "") for item in listings)
+
+
+NERINGA = "https://www.capital.lt/lt/nekilnojamas-turtas/pirkti/neringos-sav"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "category", "kind", "count"),
+    [
+        ("list_apartments_neringa.html", "butai", "apartment", 20),
+        ("list_houses_neringa.html", "namai", "house", 7),
+    ],
+)
+def test_neringa_pages_are_neringa_addresses(fixture, category, kind, count) -> None:
+    """Loaded live 2026-12-06: no city level, cards "Neringos sav., Neringos m., <street>"."""
+    url = f"{NERINGA}/{category}"
+    listings, next_url, raw = SOURCE.parse_list(load(fixture), url)
+    assert raw == count and listings
+    assert all(item.type == kind for item in listings)
+    assert all(item.address and item.address.endswith(", Neringa") for item in listings)
+    assert (next_url is not None) == (category == "butai")  # 20 flats fill a page, 7 houses do not
+
+
+def test_neringa_empty_land_search_is_no_results() -> None:
+    from app.scraping.base import NoResults
+
+    with pytest.raises(NoResults):
+        SOURCE.parse_list(load("list_land_neringa_empty.html"), f"{NERINGA}/sklypai")
+
+
+def test_zero_cards_without_the_empty_marker_is_not_no_results() -> None:
+    """A results block that is simply empty may be a block or changed markup: not "no ads"."""
+    html = load("list_land_neringa_empty.html").replace("Objektų nerasta", "")
+    assert SOURCE.parse_list(html, f"{NERINGA}/sklypai") == ([], None, 0)
