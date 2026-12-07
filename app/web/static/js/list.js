@@ -86,14 +86,43 @@
     box.type = "checkbox";
     box.checked = picked.has(listing.id);
     box.dataset.pickId = String(listing.id);
-    box.setAttribute("aria-label", "Select as the same property");
+    box.setAttribute("aria-label", "Select listing");
     td.appendChild(box);
     return td;
   }
 
+  // One selection (the ticks) feeds three actions: mark as duplicates (2 or more), and turn price
+  // alerts off or on (1 or more). "Select all shown" ticks every row of the current filter.
+  const pickAll = document.getElementById("pick-all");
+  const alertsOff = document.getElementById("btn-alerts-off");
+  const alertsOn = document.getElementById("btn-alerts-on");
+  const bulkMessage = document.getElementById("bulk-message");
+  // Merging is hard to notice when "Select all" was ticked for the alert buttons: a merge of a
+  // selection made that way, or of more than CONFIRM_MERGE_ABOVE rows, is confirmed first. The
+  // server merges at most MAX_MERGE ads at a time.
+  const CONFIRM_MERGE_ABOVE = 5;
+  const MAX_MERGE = 50;
+  let selectedAll = false; // the selection came from "Select all shown" (cleared by a manual tick)
+  let alertsBusy = false; // a bulk alert request is running
+
   function paintDupButton() {
     dupButton.textContent = "Mark as duplicates (" + picked.size + ")";
-    dupButton.disabled = picked.size < 2;
+    dupButton.disabled = picked.size < 2 || picked.size > MAX_MERGE;
+    dupButton.title =
+      picked.size > MAX_MERGE
+        ? "At most " + MAX_MERGE + " listings can be marked as duplicates at once"
+        : "Tick two or more listings that are the same property";
+    alertsOff.textContent = "Turn alerts off (" + picked.size + ")";
+    alertsOn.textContent = "Turn alerts on (" + picked.size + ")";
+    alertsOff.disabled = alertsOn.disabled = alertsBusy || picked.size < 1;
+    pickAll.checked = listings.length > 0 && picked.size === listings.length;
+    pickAll.indeterminate = picked.size > 0 && picked.size < listings.length;
+    pickAll.disabled = listings.length === 0;
+  }
+
+  function bulkSay(text, isError) {
+    bulkMessage.textContent = text;
+    bulkMessage.className = isError ? "error" : "";
   }
 
   // "2 sites" for ads on different sites; "2 ads" when sites repeat (a manual same-site merge).
@@ -217,7 +246,9 @@
       const id = Number(box.dataset.pickId);
       if (box.checked) picked.add(id);
       else picked.delete(id);
+      selectedAll = false;
       dupMessage.textContent = "";
+      bulkSay("");
       paintDupButton();
       return;
     }
@@ -262,12 +293,52 @@
     hovered = null;
   });
 
+  pickAll.addEventListener("change", () => {
+    picked.clear();
+    selectedAll = pickAll.checked;
+    if (pickAll.checked) for (const l of listings) picked.add(l.id);
+    for (const box of body.querySelectorAll("input.pick-box")) {
+      box.checked = picked.has(Number(box.dataset.pickId));
+    }
+    dupMessage.textContent = "";
+    bulkSay("");
+    paintDupButton();
+  });
+
+  async function bulkAlerts(ignored) {
+    const ids = [...picked];
+    alertsBusy = true;
+    paintDupButton();
+    bulkSay("");
+    try {
+      const updated = await window.mapperAlerts.setMany(ids, ignored);
+      bulkSay(
+        "Alerts turned " + (ignored ? "off" : "on") + " for " + updated +
+          (updated === 1 ? " listing." : " listings.")
+      );
+    } catch (e) {
+      bulkSay("Could not change alerts: " + e.message, true);
+    } finally {
+      alertsBusy = false;
+      paintDupButton();
+    }
+  }
+  alertsOff.addEventListener("click", () => bulkAlerts(true));
+  alertsOn.addEventListener("click", () => bulkAlerts(false));
+
   dupButton.addEventListener("click", async () => {
+    if (
+      (selectedAll || picked.size > CONFIRM_MERGE_ABOVE) &&
+      !window.confirm("Mark these " + picked.size + " listings as the SAME property?")
+    ) {
+      return;
+    }
     dupButton.disabled = true;
     dupMessage.textContent = "";
     try {
       await window.mapperGroups.merge([...picked]);
       picked.clear(); // merged: the refresh that follows shows the new group
+      selectedAll = false;
     } catch (e) {
       dupMessage.textContent = "Could not mark as duplicates: " + e.message;
     } finally {

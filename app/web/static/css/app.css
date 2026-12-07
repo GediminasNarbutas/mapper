@@ -916,8 +916,26 @@ body.resizing {
 #dup-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 6px 12px;
+}
+
+#pick-all-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+#bulk-message {
+  font-size: 13px;
+  color: var(--label-2);
+}
+
+#bulk-message.error {
+  color: var(--red);
 }
 
 #dup-bar button {
@@ -1781,6 +1799,18 @@ body.resizing {
   input[type="number"],
   input[type="text"] {
     font-size: 16px;
+  }
+
+  #pick-all-label {
+    min-height: 44px;
+    min-width: 44px;
+    font-size: 15px;
+    gap: 8px;
+  }
+
+  #pick-all {
+    width: 22px;
+    height: 22px;
   }
 
   #dup-bar button,

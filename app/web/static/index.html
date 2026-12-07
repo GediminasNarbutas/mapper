@@ -156,8 +156,14 @@
           </select>
           <button id="btn-duplicates" type="button" disabled
                   title="Tick two or more listings that are the same property">Mark as duplicates (0)</button>
-          <span id="dup-hint">Tick the box on two or more cards of the same property.</span>
+          <span id="dup-hint">Tick listings (or Select all shown): mark two or more as the same property, or turn their price alerts off or on.</span>
           <span id="dup-message" class="error" role="status"></span>
+          <label id="pick-all-label"><input id="pick-all" type="checkbox"> Select all shown</label>
+          <button id="btn-alerts-off" type="button" disabled
+                  title="Stop price-drop alerts for the selected listings">Turn alerts off (0)</button>
+          <button id="btn-alerts-on" type="button" disabled
+                  title="Watch price-drop alerts again for the selected listings">Turn alerts on (0)</button>
+          <span id="bulk-message" role="status"></span>
         </div>
         <div id="list-wrap">
           <table id="list-table">
@@ -170,7 +176,7 @@
                 <th class="col-type" data-sort="type">Type</th>
                 <th class="col-source" data-sort="source">Source</th>
                 <th class="col-alerts" title="Price-drop alerts: click a bell to ignore or watch">Alerts</th>
-                <th class="col-pick" title="Tick listings that are the same property, then press Mark as duplicates">Same?</th>
+                <th class="col-pick" title="Tick listings, then use the buttons above the list: turn alerts off or on, or mark as duplicates">Select</th>
               </tr>
             </thead>
             <tbody id="list-body"></tbody>
