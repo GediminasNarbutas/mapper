@@ -139,6 +139,11 @@ database. Log in, then tick each item:
       price drop on an ignored property, Scrape now sends no price-drop message
       (`event=notify_suppressed reason=price_alerts_ignored` in the logs); new-listing alerts
       are unaffected.
+- [ ] **Alerts in bulk**: with a filter on (for example Show "Not ignored"), "Select all shown"
+      ticks every row; "Turn alerts off (N)" mutes them all at once (the rows fade, the message
+      says how many), "Turn alerts on (N)" restores them; ticking a few rows changes only
+      those. On a phone the same bar sits at the top of the Listings tab. "Mark as duplicates"
+      asks for confirmation when more than 5 rows are ticked.
 - [ ] The list is sortable by every column; clicking a row highlights and centres its marker;
       clicking a marker highlights the row (list/map stay in sync).
 - [ ] Hovering a marker shows a card: thumbnail, price, type, m2 / ares, address.

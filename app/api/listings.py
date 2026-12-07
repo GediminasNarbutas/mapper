@@ -187,6 +187,23 @@ class PriceAlertsBody(BaseModel):
     ignored: StrictBool  # a real JSON true/false, not "yes" or 1
 
 
+class BulkPriceAlertsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # 2000 ids is about 20 KB of JSON, well under the request size limit (security.py).
+    ids: Annotated[
+        list[Annotated[StrictInt, Field(ge=1, le=MAX_DB_ID)]], Field(min_length=1, max_length=2000)
+    ]
+    ignored: StrictBool
+
+
+@router.put("/listings/price-alerts")
+def set_price_alerts_many(request: Request, body: BulkPriceAlertsBody) -> dict[str, Any]:
+    """Mute/unmute price-drop alerts for many listings at once (each applies to its whole
+    duplicate group, like the single toggle). All or nothing; unknown ids are skipped."""
+    updated = repo.set_price_alerts_ignored_many(_db(request), body.ids, body.ignored)
+    return {"updated": updated, "price_alerts_ignored": body.ignored}
+
+
 @router.put("/listings/{listing_id}/price-alerts")
 def set_price_alerts(
     request: Request,

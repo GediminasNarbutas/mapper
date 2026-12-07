@@ -50,6 +50,9 @@ trimmed and redacted, and will be removed on request. Do not expose the app to t
 - **Ignore price alerts**: mute price-drop alerts for a whole property (all its sites, also sites
   that join later) from the popup or the bell in the list; `PUT /api/listings/{id}/price-alerts`
   with `{"ignored": true|false}`. The map/list "Show" filter has "Ignored" / "Not ignored".
+  **In bulk:** filter the list, tick rows (or "Select all shown") and press "Turn alerts off (N)" /
+  "Turn alerts on (N)"; `PUT /api/listings/price-alerts` with `{"ids": [..1-2000..], "ignored":
+  true|false}` (all or nothing, each id applies to its whole property).
 - **Manual duplicates**: tick listings in the list and press "Mark as duplicates (N)" (even two ads
   of one site), or use "Not the same property" in a group popup; both are remembered across scrape
   runs. `POST /api/listings/duplicates` with `{"ids": [..2-50..]}` (same region),

@@ -172,3 +172,102 @@ def test_unauthenticated_is_401(client, ids) -> None:
 def test_oversized_body_is_rejected(client, auth, ids) -> None:
     response = put(client, auth, ids["apt"], {"ignored": True, "pad": "x" * 70_000})
     assert response.status_code == 413
+
+
+# ---- bulk: PUT /api/listings/price-alerts -------------------------------------------------
+
+
+def put_many(client, auth, body, headers=SAME_ORIGIN):
+    return client.put("/api/listings/price-alerts", json=body, auth=auth, headers=headers)
+
+
+def test_bulk_set_and_clear_many_listings_at_once(client, auth, ids) -> None:
+    both = [ids["apt"], ids["house"]]
+    response = put_many(client, auth, {"ids": both, "ignored": True})
+    assert response.json() == {"updated": 2, "price_alerts_ignored": True}
+    state = flags(client, auth)
+    assert state[ids["apt"]] is True and state[ids["house"]] is True
+    assert all(v for k, v in state.items() if k in both)
+    assert put_many(client, auth, {"ids": both, "ignored": False}).json()["updated"] == 2
+    state = flags(client, auth)
+    assert state[ids["apt"]] is False and state[ids["house"]] is False
+
+
+def test_bulk_applies_to_whole_groups_like_the_single_toggle(client, auth, ids, db) -> None:
+    group(db, ids["apt"], ids["house"])
+    put_many(client, auth, {"ids": [ids["apt"]], "ignored": True})
+    state = flags(client, auth)
+    assert state[ids["apt"]] is True and state[ids["house"]] is True
+    put_many(client, auth, {"ids": [ids["apt"]], "ignored": False})
+    state = flags(client, auth)
+    assert state[ids["apt"]] is False and state[ids["house"]] is False
+
+
+def test_bulk_skips_unknown_ids_and_counts_duplicates_once(client, auth, ids) -> None:
+    body = {"ids": [ids["apt"], ids["apt"], 987654], "ignored": True}
+    assert put_many(client, auth, body).json()["updated"] == 1
+    assert flags(client, auth)[ids["apt"]] is True
+
+
+def test_bulk_is_all_or_nothing_inside_one_transaction(db, ids, monkeypatch) -> None:
+    real = repo._set_price_alerts_ignored_locked
+    calls = []
+
+    def boom(conn, listing_id, ignored):
+        calls.append(listing_id)
+        if len(calls) == 2:
+            raise RuntimeError("disk full")
+        return real(conn, listing_id, ignored)
+
+    monkeypatch.setattr(repo, "_set_price_alerts_ignored_locked", boom)
+    with pytest.raises(RuntimeError):
+        repo.set_price_alerts_ignored_many(db, [ids["apt"], ids["house"]], True)
+    assert not repo.is_price_alerts_ignored(db, ids["apt"])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"ids": [], "ignored": True},
+        {"ids": [1]},
+        {"ids": "1", "ignored": True},
+        {"ids": [0], "ignored": True},
+        {"ids": [-1], "ignored": True},
+        {"ids": [2**63], "ignored": True},
+        {"ids": ["1"], "ignored": True},
+        {"ids": [True], "ignored": True},
+        {"ids": [1.5], "ignored": True},
+        {"ids": [1], "ignored": "yes"},
+        {"ids": [1], "ignored": 1},
+        {"ids": [1], "ignored": True, "x": 1},
+        {"ids": list(range(1, 2002)), "ignored": True},
+        [],
+    ],
+)
+def test_bulk_bad_body_is_422(client, auth, ids, body) -> None:
+    assert put_many(client, auth, body).status_code == 422
+    assert not any(flags(client, auth).values())
+
+
+def test_bulk_accepts_the_maximum_of_2000_ids(client, auth, ids) -> None:
+    body = {"ids": [ids["apt"], *range(10_000, 11_999)], "ignored": True}
+    assert len(body["ids"]) == 2000
+    assert put_many(client, auth, body).json()["updated"] == 1
+
+
+def test_bulk_cross_origin_unauthenticated_and_oversized(client, auth, ids) -> None:
+    body = {"ids": [ids["apt"]], "ignored": True}
+    assert put_many(client, auth, body, headers={}).status_code == 403
+    assert (
+        put_many(client, auth, body, headers={"Origin": "http://evil.example"}).status_code == 403
+    )
+    assert (
+        client.put("/api/listings/price-alerts", json=body, headers=SAME_ORIGIN).status_code == 401
+    )
+    assert put_many(client, auth, {**body, "pad": "x" * 70_000}).status_code == 413
+    assert flags(client, auth)[ids["apt"]] is False
+
+
+def test_single_toggle_route_still_wins_for_numeric_ids(client, auth, ids) -> None:
+    assert put(client, auth, ids["apt"], {"ignored": True}).json()["id"] == ids["apt"]

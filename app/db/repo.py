@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import threading
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -1282,30 +1283,51 @@ def get_listing_detail(conn: sqlite3.Connection, listing_id: int) -> dict[str, A
     }
 
 
+def _set_price_alerts_ignored_locked(
+    conn: sqlite3.Connection, listing_id: int, ignored: bool
+) -> bool:
+    """The write of set_price_alerts_ignored; the caller holds the lock and the transaction."""
+    row = conn.execute("SELECT group_id FROM listings WHERE id = ?", (listing_id,)).fetchone()
+    if row is None:
+        return False
+    group_id = row["group_id"]
+    if ignored:
+        conn.execute(
+            "UPDATE listings SET"
+            " price_alerts_ignored_at = COALESCE(price_alerts_ignored_at, ?),"
+            " link_gone_ignored = 0 WHERE id = ?"
+            " OR (? IS NOT NULL AND group_id = ? AND removed_at IS NULL)",
+            (_now(), listing_id, group_id, group_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE listings SET price_alerts_ignored_at = NULL, link_gone_ignored = 0"
+            " WHERE id = ? OR (? IS NOT NULL AND group_id = ?)",
+            (listing_id, group_id, group_id),
+        )
+    return True
+
+
 def set_price_alerts_ignored(conn: sqlite3.Connection, listing_id: int, ignored: bool) -> bool:
     """Mute (or unmute) price-drop alerts for the listing's whole group, in one transaction.
     Muting stamps the listing and every current group member (keeping older stamps); unmuting
     clears all of them, so the effective flag really turns off. Returns False for an unknown id."""
     with _area_write_lock, conn:
-        row = conn.execute("SELECT group_id FROM listings WHERE id = ?", (listing_id,)).fetchone()
-        if row is None:
-            return False
-        group_id = row["group_id"]
-        if ignored:
-            conn.execute(
-                "UPDATE listings SET"
-                " price_alerts_ignored_at = COALESCE(price_alerts_ignored_at, ?),"
-                " link_gone_ignored = 0 WHERE id = ?"
-                " OR (? IS NOT NULL AND group_id = ? AND removed_at IS NULL)",
-                (_now(), listing_id, group_id, group_id),
-            )
-        else:
-            conn.execute(
-                "UPDATE listings SET price_alerts_ignored_at = NULL, link_gone_ignored = 0"
-                " WHERE id = ? OR (? IS NOT NULL AND group_id = ?)",
-                (listing_id, group_id, group_id),
-            )
-    return True
+        return _set_price_alerts_ignored_locked(conn, listing_id, ignored)
+
+
+def set_price_alerts_ignored_many(
+    conn: sqlite3.Connection, listing_ids: Sequence[int], ignored: bool
+) -> int:
+    """set_price_alerts_ignored for many listings in ONE transaction: all of them change or, on an
+    error, none. Each id applies to its whole group, exactly as a single toggle does. Ids that do
+    not exist are skipped; returns how many existed."""
+    found = 0
+    with _area_write_lock, conn:
+        for listing_id in dict.fromkeys(listing_ids):
+            if _set_price_alerts_ignored_locked(conn, listing_id, ignored):
+                found += 1
+    return found
 
 
 def is_price_alerts_ignored(conn: sqlite3.Connection, listing_id: int) -> bool:
