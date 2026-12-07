@@ -1,0 +1,24 @@
+name: Bug report
+description: Something does not work (a source returns errors, the UI misbehaves, ...)
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes:
+      label: Version (side panel of the app, or `docker exec <container> cat /app/BUILD_INFO`)
+    validations: {required: true}
+  - type: input
+    id: source
+    attributes:
+      label: Source and region (for example capital / Kaunas), if it is a scraping problem
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: "`docker compose logs app`. Remove webhook URLs, passwords and solve links (`#t=...`) first."
+      render: text

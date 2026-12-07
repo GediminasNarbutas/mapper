@@ -1,5 +1,8 @@
 # Mapper
 
+[![CI](https://github.com/GediminasNarbutas/mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/GediminasNarbutas/mapper/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/GediminasNarbutas/mapper/actions/workflows/codeql.yml/badge.svg)](https://github.com/GediminasNarbutas/mapper/actions/workflows/codeql.yml)
+
 A private, LAN-only real estate monitor for the Palanga / Kunigiškės / Šventoji coast. Once a day
 it scrapes sale listings (apartments, houses/cottages, land plots) from nine Lithuanian sites,
 keeps the ones inside a search polygon you can edit on the map, tracks price changes and removed
@@ -10,6 +13,19 @@ drops and problems.
 
 The screenshot shows the map view: clustered markers inside the coastal search polygon, the filter
 bar, the listing table and the scrape status panel (listing data from a test scrape).
+
+## Responsible use
+
+Mapper is a personal tool for **one household on a private network**. It loads public listing pages
+at a human pace (one run a day, seconds between pages, one page at a time per site) and never
+tries to defeat a site's protection: when a site shows a CAPTCHA, a person solves it through the
+app. Several sites' terms restrict automated access, and rules differ per site and country. **You
+are responsible for checking each site's terms of service and `robots.txt` before using a source,
+and for disabling sources you may not use** (`SOURCES=` in `.env`). The project is not affiliated
+with, endorsed by or sponsored by any listing site; all site names and trademarks belong to their
+owners. The saved pages in `tests/sources/fixtures/` exist only to test the parsers; they are
+trimmed and redacted, and will be removed on request. Do not expose the app to the internet (see
+[SECURITY.md](SECURITY.md)).
 
 ## Features
 
@@ -93,6 +109,14 @@ additionally prints it, sets the image labels and adds the tag `mapper:<version>
 runs `mapper:local`). Only a copy without `.git` builds as `unknown` (and the app logs a warning).
 On Windows run the script from Git Bash.
 
+**Prebuilt image** (no clone needed beyond the two compose files): each release publishes
+`ghcr.io/gediminasnarbutas/mapper` for amd64 and arm64.
+
+```bash
+cp .env.example .env        # set APP_USER and APP_PASSWORD
+docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+```
+
 Open <http://127.0.0.1:8080> (set `APP_PORT` in `.env` if 8080 is taken), log in, click **Scrape
 now**. For local development without Docker:
 
@@ -109,6 +133,8 @@ uv run pytest
 - [docs/TESTING.md](docs/TESTING.md): test layers, live smoke tests, manual UI checklist, CAPTCHA
   and Discord test procedures.
 - [docs/adding-a-source.md](docs/adding-a-source.md): recipe for a new site.
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md),
+  [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): how to help, report problems, and what to expect.
 - [docs/PLAN.md](docs/PLAN.md): milestones and current status. [CLAUDE.md](CLAUDE.md) and
   `.claude/rules/`: project conventions.
 

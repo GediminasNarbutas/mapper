@@ -1,0 +1,11 @@
+# Default rules plus a narrow allowlist for two test files that only contain fake values
+# (a made-up "AIzaSy1234..." key that tests the fixture checker, and a list of migration names).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake values in tests"
+paths = [
+  '''tests/unit/test_check_fixtures\.py''',
+  '''tests/unit/test_migrations\.py''',
+]

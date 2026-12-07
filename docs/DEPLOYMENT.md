@@ -72,6 +72,23 @@ The container is hardened: non-root, read-only root filesystem, all capabilities
 You do all of this yourself; nothing here needs anyone else to have access to the server.
 Placeholders: `<SERVER_IP>` is the server's LAN IP (e.g. `192.168.1.10`).
 
+### Use the prebuilt image (no build on the server)
+
+Every release tag (`vX.Y.Z`) publishes `ghcr.io/gediminasnarbutas/mapper:X.Y.Z` (also `:X.Y` and
+`:latest` for stable releases; amd64 and arm64) with a signed build-provenance attestation and an
+SBOM. Instead of building from source:
+
+```
+docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+```
+
+`docker-compose.release.yml` only swaps the image, so `.env`, the hardening and the resource limits
+are identical. Set `MAPPER_VERSION=1.0.0` in `.env` to pin a release (default `latest`). To update:
+`docker compose -f docker-compose.yml -f docker-compose.release.yml pull`, then the `up` command
+again (not during a scrape: it recreates the container). The version appears in the side panel as
+usual. You still need `docker-compose.yml` and `.env`, but not the source tree or `.git`.
+Verify an image: `gh attestation verify oci://ghcr.io/gediminasnarbutas/mapper:X.Y.Z --owner GediminasNarbutas`.
+
 ### 2.1 Install Compose Manager
 
 Unraid web UI -> **Apps** -> search "Compose Manager" (plugin by dcflachs) -> **Install**.

@@ -1,0 +1,10 @@
+# Run the published image instead of building from source. This file only swaps the image of
+# docker-compose.yml, so .env, the hardening and the resource limits stay exactly the same:
+#   docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+# Pin MAPPER_VERSION in .env to a release (for example 1.0.0) to control when you update;
+# "latest" follows the newest stable release. Update with:
+#   docker compose -f docker-compose.yml -f docker-compose.release.yml pull
+services:
+  app:
+    image: ghcr.io/gediminasnarbutas/mapper:${MAPPER_VERSION:-latest}
+    pull_policy: always

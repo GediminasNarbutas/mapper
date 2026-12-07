@@ -193,5 +193,6 @@ Planned 2026-12-02 (Fable plan, design detail in `docs/plans/2026-12-02-scrape-m
 
 ## Out of scope
 Owner decision 2026-12-05: not needed for now, Discord notifications are enough: rentals;
-Telegram/email notifications; GHCR images; multi-polygon search areas. (Mobile layout, once on
-this list, is done.)
+Telegram/email notifications; multi-polygon search areas. (Mobile layout, once on this list, is
+done. GHCR images were on it too: the owner asked for a public release on 2026-12-07, so they are
+now built by `.github/workflows/release.yml`, see `docs/plans/2026-12-07-go-public.md`.)
