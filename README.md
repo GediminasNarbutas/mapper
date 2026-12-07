@@ -11,8 +11,9 @@ drops and problems.
 
 ![Map with listings inside the editable search polygon](docs/img/map.jpg)
 
-The screenshot shows the map view: clustered markers inside the coastal search polygon, the filter
-bar, the listing table and the scrape status panel (listing data from a test scrape).
+The screenshot shows the map view: clustered markers inside the coastal search polygon, the
+region and area controls, the scrape status panel and the filters. The listings are invented demo
+data, not scraped from any site; map tiles are © OpenStreetMap contributors.
 
 ## Responsible use
 
@@ -197,3 +198,9 @@ solving services or stealth plugins.
 ## Status
 
 Release candidate for v1 (milestone M10). See the top of `docs/PLAN.md` for open items.
+
+## License
+
+[MIT](LICENSE). The vendored front-end libraries keep their own licences (Leaflet BSD-2-Clause,
+Leaflet-Geoman and markercluster MIT, noVNC MPL-2.0 with pako MIT); see
+`app/web/static/vendor/VERSIONS.md`. Map data © OpenStreetMap contributors.

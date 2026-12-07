@@ -121,6 +121,17 @@ def test_markers_cluster_and_list_agree(page: Page, server: str, dialogs: list[s
     check_clean(page, dialogs)
 
 
+def test_list_table_never_overflows_its_panel(page: Page, server: str) -> None:
+    """Column widths depend on the font (Linux fallbacks are wider), so a fixed-width guess hid
+    the bell column under the panel scrollbar. The table must fit, dropping columns if needed."""
+    open_map(page, server)
+    overflow = page.evaluate(
+        "document.getElementById('list-table').scrollWidth"
+        " - document.getElementById('list-wrap').clientWidth"
+    )
+    assert overflow <= 0
+
+
 def test_hover_shows_card(page: Page, server: str, dialogs: list[str]) -> None:
     open_map(page, server)
     show(page, APT)
