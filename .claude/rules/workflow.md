@@ -61,6 +61,13 @@ If a gate fails 3 times in a row on the same issue: stop, write the blocker into
   commits, push once, open pull requests as drafts until local checks pass, and after a CI
   failure reproduce and fix it locally before pushing again (Linux-only browser failures: run the
   suite in the Playwright Linux image).
+- **No leftover branches or worktrees.** Once a pull request is merged and `master` is synced,
+  nothing of it may remain: GitHub deletes the remote branch on merge (repository setting), and
+  `bash scripts/cleanup-branches.sh` syncs `master` and deletes the local branch and its worktree
+  (squash merges are invisible to `git branch --merged`, so it uses "remote branch gone"). Run it
+  after every merge, and remove an abandoned branch or worktree (`git worktree remove`,
+  `git branch -D`, `git push origin --delete`) when you drop its pull request. Never leave stale
+  `worktree-*` or `claude/*` branches around.
 - GitHub issues are closed only once the fix is on `master`, i.e. the pull request is merged (owner
   decision 2026-12-05). Never close an issue by hand while the fix is only on a work branch. In
   commits use `Refs #N`; put `Closes #N` in the pull request description so the merge closes it.

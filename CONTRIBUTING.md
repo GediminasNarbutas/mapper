@@ -39,6 +39,13 @@ use CI to find out whether the tests pass.
   pass; CI does not run on drafts, and "Ready for review" starts it. A newer push cancels the run
   still going for the previous one.
 
+## After your pull request is merged
+
+GitHub deletes the branch on the remote when the pull request is squash-merged. Remove the rest
+locally with `bash scripts/cleanup-branches.sh`: it syncs `master`, then deletes the local
+branches whose remote branch is gone, together with their worktrees. Close abandoned pull
+requests the same way, so no stale branches stay behind.
+
 ## Rules that matter here
 
 - **Conventional Commits** (`feat(capital): ...`, `fix(ui): ...`, `docs: ...`). Tests come with the
