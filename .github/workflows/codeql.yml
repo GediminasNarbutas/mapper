@@ -19,7 +19,12 @@ concurrency:
 jobs:
   analyze:
     runs-on: ubuntu-24.04
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Code scanning accepts results only on a public repository (a private one needs GitHub
+    # Advanced Security), so this job is skipped while the repository is private and starts
+    # by itself once it is public. Drafts are skipped like in the other workflows.
+    if: >-
+      !github.event.repository.private &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     timeout-minutes: 30
     permissions:
       contents: read
