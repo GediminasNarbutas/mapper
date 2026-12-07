@@ -111,13 +111,19 @@ additionally prints it, sets the image labels and adds the tag `mapper:<version>
 runs `mapper:local`). Only a copy without `.git` builds as `unknown` (and the app logs a warning).
 On Windows run the script from Git Bash.
 
-**Prebuilt image** (no clone needed beyond the two compose files): each release publishes
-`ghcr.io/gediminasnarbutas/mapper` for amd64 and arm64.
+**Prebuilt image** (no clone, no build): each release publishes
+`ghcr.io/gediminasnarbutas/mapper` for amd64 and arm64. You need a folder with two files:
 
 ```bash
-cp .env.example .env        # set APP_USER and APP_PASSWORD
-docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+BASE=https://raw.githubusercontent.com/GediminasNarbutas/mapper/master
+curl -fsSLo docker-compose.yml "$BASE/docker-compose.release.yml"
+curl -fsSLo .env "$BASE/.env.example"      # set APP_USER and APP_PASSWORD (12+ characters)
+docker compose up -d
 ```
+
+Pin a release with `MAPPER_VERSION=1.0.0` in `.env`; update with `docker compose pull && docker
+compose up -d`. Data is kept in `./data` next to the compose file. Unraid layout:
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 Open <http://127.0.0.1:8080> (set `APP_PORT` in `.env` if 8080 is taken), log in, click **Scrape
 now**. For local development without Docker:

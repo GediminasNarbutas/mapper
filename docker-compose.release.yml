@@ -1,10 +1,69 @@
-# Run the published image instead of building from source. This file only swaps the image of
-# docker-compose.yml, so .env, the hardening and the resource limits stay exactly the same:
-#   docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
-# Pin MAPPER_VERSION in .env to a release (for example 1.0.0) to control when you update;
-# "latest" follows the newest stable release. Update with:
-#   docker compose -f docker-compose.yml -f docker-compose.release.yml pull
+# Standalone compose file for the PUBLISHED image: no source tree, no build. Put it next to .env
+# in one folder (for example /mnt/user/appdata/mapper), save it as docker-compose.yml there and run
+#   docker compose up -d
+# Everything else is the same as the docker-compose.yml of the repository (hardening, limits,
+# healthcheck); tests/unit/test_compose_files.py fails if the two files drift apart.
 services:
   app:
+    # The published image, so nothing is built on the server. MAPPER_VERSION (in .env) pins a
+    # release, for example 1.0.0; "latest" follows the newest stable release. To update:
+    #   docker compose pull && docker compose up -d
     image: ghcr.io/gediminasnarbutas/mapper:${MAPPER_VERSION:-latest}
     pull_policy: always
+    env_file: .env
+    environment:
+      # Always /app/data inside the container, whatever DATA_DIR says in .env.
+      DATA_DIR: /app/data
+      # The container uid (PUID, default 99) has no home directory; Chromium needs a writable
+      # HOME for its config/cache. Kept inside the data volume (the only writable path).
+      HOME: /app/data/home
+      # Optional politeness caps, e.g. for a quick smoke test: SCRAPE_MAX_PAGES=1 docker compose up
+      SCRAPE_MAX_PAGES: ${SCRAPE_MAX_PAGES:-20}
+      SCRAPE_MAX_DETAILS: ${SCRAPE_MAX_DETAILS:-100}
+      # Optional source restriction, e.g. SOURCES=capital,ntpulsas docker compose up (empty = all).
+      SOURCES: ${SOURCES:-}
+    # Run as PUID:PGID directly (works with cap_drop ALL; no chown/gosu step needed).
+    # Defaults match Unraid (nobody:users). On Linux hosts the data directory must be
+    # writable by this uid/gid; see docs/DEPLOYMENT.md (M10).
+    user: "${PUID:-99}:${PGID:-100}"
+    ports:
+      # The single published port, bound to one host IP. Never 0.0.0.0.
+      - "${LAN_BIND_IP:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    volumes:
+      - ${DATA_PATH:-./data}:/app/data
+      # Optional secrets files (APP_PASSWORD_FILE=/run/secrets/app_password, ...), read-only.
+      # Keeps the secrets out of the container environment; see docs/DEPLOYMENT.md. If the
+      # folder does not exist Docker creates an empty one, which is harmless.
+      - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
+    shm_size: 1gb
+    # Resource caps, so a runaway Chromium cannot starve the rest of the server. A run keeps ONE
+    # Chromium open at a time (~300-700 MB; shm_size above only counts against the memory limit
+    # while Chromium really uses it), plus the app, Xvfb and x11vnc (small). memswap_limit equal
+    # to mem_limit means no swap beyond the limit. Raise via .env on big-city runs (see
+    # docs/DEPLOYMENT.md, Resource limits).
+    mem_limit: ${MEM_LIMIT:-2g}
+    memswap_limit: ${MEM_LIMIT:-2g}
+    cpus: ${CPU_LIMIT:-2.0}
+    pids_limit: ${PIDS_LIMIT:-2048}
+    # Read-only root filesystem: only /app/data (volume) and these in-memory dirs are writable.
+    # Chromium and Xvfb/x11vnc keep their scratch files in /tmp; Chromium's profile and cache
+    # live under HOME=/app/data/home.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777,nosuid,nodev
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
