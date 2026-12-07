@@ -6,6 +6,8 @@ import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.core.regions import DEFAULT_REGION
+
 _area_write_lock = threading.Lock()
 
 
@@ -202,7 +204,7 @@ def activate_if_new(conn: sqlite3.Connection, region: str) -> bool:
 
 def get_selected_region(conn: sqlite3.Connection) -> str:
     row = conn.execute("SELECT value FROM app_state WHERE key = 'selected_region'").fetchone()
-    return row["value"] if row and row["value"] else "palanga"
+    return row["value"] if row and row["value"] else DEFAULT_REGION
 
 
 def set_selected_region(conn: sqlite3.Connection, region: str) -> None:

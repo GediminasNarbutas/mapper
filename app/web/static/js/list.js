@@ -104,6 +104,23 @@
       : listing.group_size + " ads";
   }
 
+  // Less important columns, dropped one by one while the table is wider than its panel. The
+  // CSS container queries guess from the panel width, but column widths depend on the font
+  // (a Linux fallback font is wider than Segoe UI), so the real width decides here. Without
+  // this the bell column could sit under the panel's scrollbar.
+  const DROPPABLE = ["hide-source", "hide-date", "hide-type"];
+  const table = document.getElementById("list-table");
+  const wrap = document.getElementById("list-wrap");
+  function fitColumns() {
+    table.classList.remove(...DROPPABLE);
+    for (const name of DROPPABLE) {
+      if (table.scrollWidth <= wrap.clientWidth) break;
+      table.classList.add(name);
+    }
+  }
+  // The panel can be dragged wider or narrower.
+  if (window.ResizeObserver) new ResizeObserver(fitColumns).observe(wrap);
+
   function render() {
     body.replaceChildren();
     for (const listing of sorted()) {
@@ -143,6 +160,7 @@
     }
     // The phone's sort menu mirrors the table headers; a sort it has no entry for shows blank.
     sortSelect.value = sortKey + ":" + sortDir;
+    fitColumns();
   }
 
   function rowOf(id) {

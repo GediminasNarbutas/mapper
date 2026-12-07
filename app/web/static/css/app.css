@@ -883,6 +883,13 @@ body.resizing {
   }
 }
 
+/* Set by list.js when the table is wider than the panel (see fitColumns). */
+#list-table.hide-source .col-source,
+#list-table.hide-date .col-date,
+#list-table.hide-type .col-type {
+  display: none;
+}
+
 .mute-btn {
   padding: 0 4px;
   border: 1px solid transparent;

@@ -1,21 +1,39 @@
 # Mapper
 
-A private, LAN-only real estate monitor for the Palanga / Kunigiškės / Šventoji coast. Once a day
-it scrapes sale listings (apartments, houses/cottages, land plots) from nine Lithuanian sites,
-keeps the ones inside a search polygon you can edit on the map, tracks price changes and removed
+[![CI](https://github.com/GediminasNarbutas/mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/GediminasNarbutas/mapper/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/GediminasNarbutas/mapper/actions/workflows/codeql.yml/badge.svg)](https://github.com/GediminasNarbutas/mapper/actions/workflows/codeql.yml)
+
+A private, LAN-only real estate monitor for Lithuania's major cities and their surroundings:
+Kaunas (the default), Vilnius, Klaipėda, Šiauliai, Panevėžys, plus the coast around Palanga and
+Neringa. Once a day it scrapes sale listings (apartments, houses/cottages, land plots) from nine
+Lithuanian sites, keeps the ones inside a search polygon you can edit on the map, tracks price changes and removed
 listings, merges duplicates across sites, and pings a Discord channel about new listings, price
 drops and problems.
 
 ![Map with listings inside the editable search polygon](docs/img/map.jpg)
 
-The screenshot shows the map view: clustered markers inside the coastal search polygon, the filter
-bar, the listing table and the scrape status panel (listing data from a test scrape).
+The screenshot shows the map view (the Palanga region as an example): clustered markers inside the
+search polygon, the region and area controls, the scrape status panel and the filters. The listings are invented demo
+data, not scraped from any site; map tiles are © OpenStreetMap contributors.
+
+## Responsible use
+
+Mapper is a personal tool for **one household on a private network**. It loads public listing pages
+at a human pace (one run a day, seconds between pages, one page at a time per site) and never
+tries to defeat a site's protection: when a site shows a CAPTCHA, a person solves it through the
+app. Several sites' terms restrict automated access, and rules differ per site and country. **You
+are responsible for checking each site's terms of service and `robots.txt` before using a source,
+and for disabling sources you may not use** (`SOURCES=` in `.env`). The project is not affiliated
+with, endorsed by or sponsored by any listing site; all site names and trademarks belong to their
+owners. The saved pages in `tests/sources/fixtures/` exist only to test the parsers; they are
+trimmed and redacted, and will be removed on request. Do not expose the app to the internet (see
+[SECURITY.md](SECURITY.md)).
 
 ## Features
 
 - **Regions**: pick the main city area to monitor from a dropdown left of "Search area":
-  Palanga (default), Neringa (Nida, Juodkrantė, Preila, Pervalka), Vilnius, Kaunas, Klaipėda,
-  Šiauliai, Panevėžys. Each region has its own search polygon (with history), listings and scrape
+  Kaunas (default, city and district), Vilnius (city and district), Klaipėda, Šiauliai, Panevėžys,
+  Palanga (with Šventoji and Kunigiškės) and Neringa (Nida, Juodkrantė, Preila, Pervalka). Each region has its own search polygon (with history), listings and scrape
   status; switching flies the map there. See "Regions" below.
 - **Nine sources**, one module each, polite by design: one run per day, 3 s + jitter between page
   loads, one page at a time per site.
@@ -93,6 +111,14 @@ additionally prints it, sets the image labels and adds the tag `mapper:<version>
 runs `mapper:local`). Only a copy without `.git` builds as `unknown` (and the app logs a warning).
 On Windows run the script from Git Bash.
 
+**Prebuilt image** (no clone needed beyond the two compose files): each release publishes
+`ghcr.io/gediminasnarbutas/mapper` for amd64 and arm64.
+
+```bash
+cp .env.example .env        # set APP_USER and APP_PASSWORD
+docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+```
+
 Open <http://127.0.0.1:8080> (set `APP_PORT` in `.env` if 8080 is taken), log in, click **Scrape
 now**. For local development without Docker:
 
@@ -109,6 +135,8 @@ uv run pytest
 - [docs/TESTING.md](docs/TESTING.md): test layers, live smoke tests, manual UI checklist, CAPTCHA
   and Discord test procedures.
 - [docs/adding-a-source.md](docs/adding-a-source.md): recipe for a new site.
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md),
+  [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): how to help, report problems, and what to expect.
 - [docs/PLAN.md](docs/PLAN.md): milestones and current status. [CLAUDE.md](CLAUDE.md) and
   `.claude/rules/`: project conventions.
 
@@ -117,7 +145,7 @@ uv run pytest
 - The dropdown in the top bar selects the region on screen; the choice is remembered by the server
   and shown in the URL (`?region=kaunas`; the URL wins on reload, so a link opens the same region).
 - **Active regions** are scraped by the daily run. A region becomes active the first time you
-  select it (Palanga is active from the start) and a hint offers "Scrape now" for just that
+  select it (Kaunas is active from the start; an install that already ran keeps its own selection) and a hint offers "Scrape now" for just that
   region. The **Scrape daily** switch next to the dropdown turns a region off or on again; at
   least one region must stay active. Listings of a region that is switched off stay in the
   database untouched (they are never marked removed because it was not scraped).
@@ -171,3 +199,9 @@ solving services or stealth plugins.
 ## Status
 
 Release candidate for v1 (milestone M10). See the top of `docs/PLAN.md` for open items.
+
+## License
+
+[MIT](LICENSE). The vendored front-end libraries keep their own licences (Leaflet BSD-2-Clause,
+Leaflet-Geoman and markercluster MIT, noVNC MPL-2.0 with pako MIT); see
+`app/web/static/vendor/VERSIONS.md`. Map data © OpenStreetMap contributors.

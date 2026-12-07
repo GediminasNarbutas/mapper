@@ -73,14 +73,14 @@ def test_dropdown_sits_left_of_search_area_and_lists_all_regions(page: Page, ser
     expect(page.locator("#region option")).to_have_count(7)
     names = page.locator("#region option").all_text_contents()
     assert names == ["Palanga", "Neringa", "Vilnius", "Kaunas", "Klaipėda", "Šiauliai", "Panevėžys"]
-    expect(page.locator("#region")).to_have_value("palanga")  # default
+    expect(page.locator("#region")).to_have_value("palanga")  # this fixture starts on Palanga
     select = page.locator("#region").bounding_box()
     heading = page.locator("#toolbar strong").bounding_box()
     assert select and heading
     assert select["x"] + select["width"] <= heading["x"]
     assert abs(select["y"] - heading["y"]) < 40  # same toolbar row
     switch = page.locator("#region-active")
-    expect(switch).to_be_checked()  # Palanga is active by default
+    expect(switch).to_be_checked()  # this fixture's Palanga is active
     expect(switch).to_have_attribute("role", "switch")
     expect(page.get_by_text("Scrape daily")).to_be_visible()
     assert page.problems == []  # type: ignore[attr-defined]
@@ -172,3 +172,14 @@ def test_picker_is_locked_while_editing_the_area(page: Page, server: str) -> Non
     expect(page.locator("#region-active")).to_be_disabled()
     page.locator("#btn-cancel").click()
     expect(page.locator("#region")).to_be_enabled()
+
+
+def test_a_new_install_starts_on_kaunas(page: Page, tmp_path: Path) -> None:
+    # Its own folder: the `page` fixture already started a server on tmp_path itself.
+    with run_server(tmp_path / "fresh", fresh=True) as base:
+        page.goto(base + "/")
+        expect(page.locator("#region")).to_have_value("kaunas")
+        expect(page.locator("#region-active")).to_be_checked()
+        expect(page.locator(".leaflet-overlay-pane path").first).to_be_attached()  # area drawn
+        lat = page.evaluate("window.mapperMap.getCenter().lat")
+        assert 54.7 < lat < 55.1  # Kaunas, not the Baltic coast

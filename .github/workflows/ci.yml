@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+    # Drafts are skipped: open the pull request as a draft until `bash scripts/check.sh` is green.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [master]
+  workflow_call:
+  workflow_dispatch:
+
+# Read-only token everywhere; a job asks for more only if it needs it.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, unit tests, fixtures
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest -q
+      - run: uv run python scripts/check_fixtures.py
+
+  e2e:
+    name: Browser tests
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run pytest -m e2e -q
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv export --frozen --format requirements-txt --no-hashes --no-emit-project > "$RUNNER_TEMP/req.txt"
+      - run: uvx pip-audit -r "$RUNNER_TEMP/req.txt"
+
+  docker:
+    name: Docker image builds and starts
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the image records "git describe" (docker/buildinfo.sh)
+          persist-credentials: false
+      - name: Build
+        run: docker build -f docker/Dockerfile -t mapper:ci .
+      - name: Start and wait for /health
+        run: |
+          docker run -d --name mapper-ci -p 127.0.0.1:8080:8080             -e APP_USER=ci -e APP_PASSWORD=ci-only-password-1234 mapper:ci
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8080/health; then echo; exit 0; fi
+            sleep 3
+          done
+          docker logs mapper-ci
+          exit 1
+      - name: Version is recorded
+        run: docker exec mapper-ci cat /app/BUILD_INFO

@@ -80,6 +80,20 @@ def open_map(page: Page, server: str, query: str = "") -> None:
     )
     page.goto(server + "/" + query)
     expect(page.locator("#list-body tr")).not_to_have_count(0)
+    # The map starts on Kaunas and jumps to the region's area once that is drawn; the marker
+    # layer is still re-clustering for a moment afterwards, and a row click made in that moment
+    # opens no popup. Wait until the view has stood still for 400 ms.
+    expect(page.locator(".leaflet-overlay-pane path").first).to_be_attached()
+    page.wait_for_function(
+        """() => {
+            const map = window.mapperMap;
+            const key = map.getCenter().toString() + map.getZoom();
+            const last = window.__settled;
+            if (!last || last.key !== key) window.__settled = { key, since: Date.now() };
+            return Date.now() - window.__settled.since > 400;
+        }""",
+        polling=100,
+    )
 
 
 def show(page: Page, where: tuple[float, float]) -> None:
@@ -119,6 +133,17 @@ def test_markers_cluster_and_list_agree(page: Page, server: str, dialogs: list[s
     pin = page.locator(".leaflet-marker-icon.pin-apartment.pin-drop")
     expect(pin).to_have_count(1)
     check_clean(page, dialogs)
+
+
+def test_list_table_never_overflows_its_panel(page: Page, server: str) -> None:
+    """Column widths depend on the font (Linux fallbacks are wider), so a fixed-width guess hid
+    the bell column under the panel scrollbar. The table must fit, dropping columns if needed."""
+    open_map(page, server)
+    overflow = page.evaluate(
+        "document.getElementById('list-table').scrollWidth"
+        " - document.getElementById('list-wrap').clientWidth"
+    )
+    assert overflow <= 0
 
 
 def test_hover_shows_card(page: Page, server: str, dialogs: list[str]) -> None:

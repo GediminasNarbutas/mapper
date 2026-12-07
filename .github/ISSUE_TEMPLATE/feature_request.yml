@@ -1,0 +1,13 @@
+name: Feature or source request
+description: Suggest a feature, a region, or a new listing site
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like, and why?
+    validations: {required: true}
+  - type: textarea
+    id: site
+    attributes:
+      label: For a new site - its search URL pattern and what its terms or robots.txt say about automated access

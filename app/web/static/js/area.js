@@ -69,13 +69,21 @@
     return data;
   }
 
+  // The map starts on a fixed spot (Kaunas); the first fit jumps to the selected region's area
+  // instead of animating a long pan across the country, which also kept the map busy while the
+  // user's first clicks were landing.
+  let firstFit = true;
+
   function showPolygon(geometry, fit) {
     if (polygon) {
       polygon.pm.disable();
       map.removeLayer(polygon);
     }
     polygon = L.polygon(geometryToLatLngs(geometry), POLYGON_STYLE).addTo(map);
-    if (fit) map.fitBounds(polygon.getBounds().pad(0.1));
+    if (fit) {
+      map.fitBounds(polygon.getBounds().pad(0.1), { animate: !firstFit });
+      firstFit = false;
+    }
   }
 
   // Geoman options while editing. Desktop deletes a vertex with right-click ("contextmenu");

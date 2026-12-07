@@ -108,8 +108,10 @@ def test_dark_theme_map_list_and_popup(page: Page, server: str) -> None:
 def test_narrow_panel_hides_extra_columns(page: Page, server: str) -> None:
     page.goto(server + "/")
     expect(page.locator("#list-body tr")).not_to_have_count(0)
-    expect(page.locator("#list-table th[data-sort=source]")).to_be_visible()
+    # Widest panel first: at the default width the columns that fit depend on the font.
     page.locator("#side-resizer").focus()
+    page.keyboard.press("End")
+    expect(page.locator("#list-table th[data-sort=source]")).to_be_visible()
     page.keyboard.press("Home")
     expect(page.locator("#list-table th[data-sort=source]")).to_be_hidden()
     expect(page.locator("#list-table th[data-sort=price]")).to_be_visible()

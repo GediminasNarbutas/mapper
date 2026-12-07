@@ -1,6 +1,7 @@
 # Mapper — Project Guidelines
 
-Local, LAN-only real estate listing monitor for the Palanga / Kunigiškės / Šventoji coast.
+Local, LAN-only real estate listing monitor for Lithuania's major cities and their surroundings
+(Kaunas by default; Vilnius, Klaipėda, Šiauliai, Panevėžys, Palanga and Neringa selectable).
 Scrapes listings → SQLite → interactive Leaflet map with an editable search polygon.
 
 - **What to build and in what order:** `docs/PLAN.md` (milestones, tasks, status checklist).
@@ -57,7 +58,7 @@ app/
   web/
     static/               index.html, js/*.js, css/*.css, vendor/
 data/                     (gitignored) SQLite db, browser profiles, thumbnails, logs
-seed/default_area.geojson initial polygon
+seed/default_area.geojson Palanga's polygon; other regions' seeds are in seed/regions/ (a new install starts on Kaunas)
 tests/
   unit/                   pure logic tests
   sources/fixtures/<site>/*.html  saved pages for parser tests

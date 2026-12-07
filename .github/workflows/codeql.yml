@@ -1,0 +1,47 @@
+name: CodeQL
+
+on:
+  pull_request:
+    # Drafts are skipped: open the pull request as a draft until `bash scripts/check.sh` is green.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [master]
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    # Code scanning accepts results only on a public repository (a private one needs GitHub
+    # Advanced Security), so this job is skipped while the repository is private and starts
+    # by itself once it is public. Drafts are skipped like in the other workflows.
+    if: >-
+      !github.event.repository.private &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # CodeQL reads its own workflow run
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

@@ -28,14 +28,16 @@ def select(client: TestClient, auth, key: str):
     return client.put("/api/regions/selected", json={"region": key}, auth=auth, headers=SAME_ORIGIN)
 
 
-def test_list_regions_defaults(client, auth) -> None:
+def test_list_regions_defaults(fresh_client, auth) -> None:
+    client = fresh_client
     by_key = regions(client, auth)
-    assert by_key["palanga"]["active"] is True and by_key["palanga"]["selected"] is True
-    assert by_key["palanga"]["has_area"] is True  # the seed is stored at startup
-    assert by_key["kaunas"]["active"] is False and by_key["kaunas"]["has_area"] is False
+    # A new install starts on Kaunas: active, selected, with its seed stored at startup.
+    assert by_key["kaunas"]["active"] is True and by_key["kaunas"]["selected"] is True
+    assert by_key["kaunas"]["has_area"] is True
+    assert by_key["palanga"]["active"] is False and by_key["palanga"]["has_area"] is False
     assert by_key["kaunas"]["name"] == "Kaunas" and by_key["klaipeda"]["name"] == "Klaipėda"
     assert 54.5 < by_key["kaunas"]["lat"] < 55.2 and by_key["kaunas"]["zoom"] >= 9
-    assert client.get("/api/regions/selected", auth=auth).json()["region"] == "palanga"
+    assert client.get("/api/regions/selected", auth=auth).json()["region"] == "kaunas"
 
 
 def test_first_selection_activates_and_returns_default_area(client, auth) -> None:

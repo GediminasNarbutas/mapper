@@ -49,14 +49,28 @@ def run_server(
     tmp_path: Path,
     prepare: Callable[[Path], None] | None = None,
     extra_env: dict[str, str] | None = None,
+    fresh: bool = False,
 ) -> Iterator[str]:
     """Start the app on a free port with an empty temp DATA_DIR and yield its base URL.
     `extra_env` adds environment variables. `prepare(data_dir)` runs first, so a test can put
-    rows/files in place before startup."""
+    rows/files in place before startup. Most tests were written around Palanga, so the database
+    starts in a Palanga state; `fresh=True` leaves it to the app's real first-start defaults
+    (Kaunas)."""
     port = free_port()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)  # also the server's working directory
+    if not fresh:
+        from app.db.connection import connect, migrate
+        from tests.conftest import pin_palanga
+
+        db = connect(data_dir / "mapper.db")
+        try:
+            migrate(db)
+            pin_palanga(db)
+        finally:
+            db.close()
     if prepare is not None:
-        (tmp_path / "data").mkdir(parents=True, exist_ok=True)
-        prepare(tmp_path / "data")
+        prepare(data_dir)
     env = {
         **os.environ,
         "APP_USER": USER,

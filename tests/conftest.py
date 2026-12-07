@@ -28,11 +28,34 @@ def settings(tmp_path: Path) -> Settings:
     )
 
 
+def pin_palanga(conn) -> None:
+    """Most tests were written around one region with a 'palanga' seed polygon. A brand-new
+    database now starts on Kaunas (migration 010), so those tests start from a Palanga state:
+    Palanga active and selected, no other region activated yet, Kaunas without an area. Tests of
+    the real defaults use `fresh_client` / `fresh_conn` instead."""
+    with conn:
+        conn.execute(
+            "INSERT INTO regions (key, active, activated_at)"
+            " VALUES ('palanga', 1, datetime('now')) ON CONFLICT(key) DO UPDATE SET active = 1"
+        )
+        conn.execute("DELETE FROM regions WHERE key != 'palanga'")
+        conn.execute("UPDATE app_state SET value = 'palanga' WHERE key = 'selected_region'")
+        conn.execute("DELETE FROM areas WHERE region = 'kaunas'")
+    if repo.count_areas(conn, "palanga") == 0:
+        repo.insert_default_area(conn, SEED_AREA.read_text(encoding="utf-8"))
+
+
 @pytest.fixture
-def client(settings: Settings) -> Iterator[TestClient]:
+def fresh_client(settings: Settings) -> Iterator[TestClient]:
     # `with` runs the lifespan (dirs + migrations). Client IP is loopback, as a LAN user's would be.
     with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as c:
         yield c
+
+
+@pytest.fixture
+def client(fresh_client: TestClient) -> TestClient:
+    pin_palanga(fresh_client.app.state.db)
+    return fresh_client
 
 
 @pytest.fixture
@@ -41,10 +64,15 @@ def auth() -> tuple[str, str]:
 
 
 @pytest.fixture
-def conn(settings: Settings):
+def fresh_conn(settings: Settings):
     settings.ensure_dirs()
     c = connect(settings.db_path)
     migrate(c)
-    repo.insert_default_area(c, SEED_AREA.read_text(encoding="utf-8"))
     yield c
     c.close()
+
+
+@pytest.fixture
+def conn(fresh_conn):
+    pin_palanga(fresh_conn)
+    return fresh_conn

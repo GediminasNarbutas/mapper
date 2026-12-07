@@ -1,6 +1,5 @@
 """FastAPI app factory."""
 
-import json
 import logging
 import os
 import sqlite3
@@ -14,8 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import area, captcha, health, listings, location, regions, runs
-from app.core.geo import ring_to_geojson, validate_polygon
-from app.core.regions import validate_seeds
+from app.core.regions import DEFAULT_REGION, validate_seeds
 from app.db import repo
 from app.db.connection import connect, migrate
 from app.logging_setup import configure_logging
@@ -26,18 +24,15 @@ from app.settings import Settings, load_settings
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "web" / "static"
-SEED_AREA = Path(__file__).parents[1] / "seed" / "default_area.geojson"
 
 
 def seed_default_area(conn: sqlite3.Connection) -> None:
-    """First start only: store the bundled Palanga polygon as its default area. Other regions
-    get theirs on first access (see app/api/regions.py ensure_area)."""
-    if repo.count_areas(conn, "palanga") > 0:
+    """First start only: store the default region's (Kaunas) bundled polygon as its area. Other
+    regions get theirs on first access (see app/api/regions.py ensure_area). A database that
+    already has any area is left alone, so an older install keeps its own regions as they are."""
+    if repo.count_areas(conn) > 0:
         return
-    geojson = json.loads(SEED_AREA.read_text(encoding="utf-8"))
-    ring = validate_polygon(geojson)  # a broken seed file should fail loudly at startup
-    # Store the normalized ring (closed, floats), same as API saves, so history/UI agree.
-    repo.insert_default_area(conn, json.dumps(ring_to_geojson(ring)))
+    repo.ensure_seed_area(conn, DEFAULT_REGION)  # a broken seed fails loudly at startup
 
 
 def log_build_version(settings: Settings) -> None:
