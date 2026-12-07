@@ -13,8 +13,8 @@ Resume: follow "Resume procedure" in `.claude/rules/workflow.md`. Gate = commit 
 
 ## Goal
 A dockerized, LAN-only service that scrapes real estate **sale** listings (apartments, houses/cottages,
-land plots) from 9 Lithuanian sites once a day. It keeps listings inside an editable polygon (default: the
-Palanga–Kunigiškės–Šventoji coastal strip), stores them in SQLite with price history, and shows them on a
+land plots) from 9 Lithuanian sites once a day. It keeps listings inside an editable polygon (per region;
+a new install starts on Kaunas), stores them in SQLite with price history, and shows them on a
 Leaflet map with hover cards, filters, clustering, list view and a status panel. Alerts go to Discord.
 
 ## Decisions log (confirmed with user, 2026-11-10)
@@ -39,8 +39,8 @@ Leaflet map with hover cards, filters, clustering, list view and a status panel.
 | GateGuard | Kept enabled. Agents answer its fact prompts and retry |
 | Permissions | Project allowlist in `.claude/settings.json` + auto mode |
 
-## Default polygon seed (approximate — user refines in UI)
-Coastal strip from Nemirseta (south Palanga) to the Latvian border north of Šventoji, ~2 km inland,
+## Palanga polygon seed (approximate — user refines in UI)
+The app started as a Palanga-only tool, and its first polygon was the coastal strip from Nemirseta (south Palanga) to the Latvian border north of Šventoji, ~2 km inland,
 slight margin over the beach. GeoJSON `[lon, lat]`:
 ```json
 {"type":"Polygon","coordinates":[[
@@ -172,7 +172,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 ## Post-release features
 - [x] Ignore price-change alerts per property group: migration `004_price_alerts_ignored.sql`, `PUT /api/listings/{id}/price-alerts`, `ignored`/`not_ignored` Show filters, runner skips price-drop notifications for ignored groups (new-listing alerts unaffected), popup button + list-row bell + muted style; unit + e2e tests green (2026-11-10). Live Discord check of the suppression still belongs in the manual checklist.
 
-- [x] Multi-region support (Palanga default, Neringa, Vilnius, Kaunas, Klaipėda, Šiauliai, Panevėžys): `app/core/regions.py` registry + seed polygons in `seed/regions/`, migration `005_regions.sql` (`areas.region`, `listings.region`, `run_sources.region`, `regions`, `app_state`; existing data becomes `palanga`), `/api/regions*`, region-scoped area/listing/run APIs, `Source.search_urls(types, region)` + `regions` for all nine sources (skelbiu ids supplied by the user, rinka ids from its filter markup, domoplius/kampas/capital slugs read from live pages, aruodas slugs derived), runner iterating active regions with removal scoped per (source, region), per-region dedupe, region-tagged Discord messages, region picker + "Scrape daily" switch in the UI. Open: capital.lt Šiauliai/Panevėžys houses and land are derived from the flat pattern; aruodas region slugs are unverified (site blocks headless loads); region draft polygons are approximate by design. **Follow-up done 2026-12-06 (owner-approved live checks):** capital Neringa (`neringos-sav/{butai,namai,sklypai}`, owner link; land is an empty search), Šiauliai and Panevėžys flat pages confirmed with one load each; real redacted fixtures `list_apartments_neringa.html`, `list_houses_neringa.html`, `list_land_neringa_empty.html`.
+- [x] Multi-region support (Kaunas default for new installs since migration `010`; Palanga, Neringa, Vilnius, Kaunas, Klaipėda, Šiauliai, Panevėžys): `app/core/regions.py` registry + seed polygons in `seed/regions/`, migration `005_regions.sql` (`areas.region`, `listings.region`, `run_sources.region`, `regions`, `app_state`; existing data becomes `palanga`), `/api/regions*`, region-scoped area/listing/run APIs, `Source.search_urls(types, region)` + `regions` for all nine sources (skelbiu ids supplied by the user, rinka ids from its filter markup, domoplius/kampas/capital slugs read from live pages, aruodas slugs derived), runner iterating active regions with removal scoped per (source, region), per-region dedupe, region-tagged Discord messages, region picker + "Scrape daily" switch in the UI. Open: capital.lt Šiauliai/Panevėžys houses and land are derived from the flat pattern; aruodas region slugs are unverified (site blocks headless loads); region draft polygons are approximate by design. **Follow-up done 2026-12-06 (owner-approved live checks):** capital Neringa (`neringos-sav/{butai,namai,sklypai}`, owner link; land is an empty search), Šiauliai and Panevėžys flat pages confirmed with one load each; real redacted fixtures `list_apartments_neringa.html`, `list_houses_neringa.html`, `list_land_neringa_empty.html`.
 
 - [x] Consistent headed browser for bot-protected sources (aruodas, skelbiu). Root cause of the endless CAPTCHA loop (verified 2026-12-02): scheduled runs used headless Chromium (user agent `HeadlessChrome/…`, SwiftShader GPU) while the solve window is headed Chromium (`Chrome/…`). PerimeterX/Cloudflare clearance cookies are bound to the user agent and device, so a solve never carried over to the next run. Fix: sources in `SCRAPE_HEADED_SOURCES` (default `aruodas,skelbiu`) are always scraped headed with the same profile, window size and display type as the solve window (Xvfb without VNC in the container, the desktop in dev), so the browser identity never changes. No user-agent override, no stealth: the automation flag stays as Playwright sets it. Tests + rule/doc updates; reviewed by Opus (`ecc:code-reviewer`)
 
@@ -195,4 +195,4 @@ Planned 2026-12-02 (Fable plan, design detail in `docs/plans/2026-12-02-scrape-m
 Owner decision 2026-12-05: not needed for now, Discord notifications are enough: rentals;
 Telegram/email notifications; multi-polygon search areas. (Mobile layout, once on this list, is
 done. GHCR images were on it too: the owner asked for a public release on 2026-12-07, so they are
-now built by `.github/workflows/release.yml`, see `docs/plans/2026-12-07-go-public.md`.)
+now built by `.github/workflows/release.yml`.)

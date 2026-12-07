@@ -1,7 +1,7 @@
 [project]
 name = "mapper"
 version = "0.1.0"
-description = "Local LAN-only real estate listing monitor for the Palanga coast"
+description = "Local LAN-only real estate listing monitor for major Lithuanian cities"
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"

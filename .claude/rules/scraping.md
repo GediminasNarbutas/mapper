@@ -11,14 +11,14 @@
   `SCRAPE_MAX_PAGES_<REGION>`. A job that hit the cap is incomplete and NEVER registers misses
   or removals. Big-city removal tracking therefore needs a cap high enough to reach the end of
   the results; the price is more page loads (3-6 s each) and more load on the site.
-- Prefer site search/filter URLs scoped to Palanga municipality + listing type, so fewer pages are fetched.
+- Prefer site search/filter URLs scoped to the region's municipality + listing type, so fewer pages are fetched.
 - Read `robots.txt` once per site during implementation. Note the result in the source module docstring.
   If a needed path is disallowed, stop and flag it in PLAN.md as a blocker. Don't silently ignore it.
 - Identify honestly: regular Chromium user agent from Playwright, no UA rotation, no proxy rotation.
 
 ## Regions
 - The daily run scrapes every ACTIVE region (a region activates the first time it is selected;
-  Palanga is active by default; each has a "Scrape daily" switch; at least one stays active).
+  Kaunas is active by default on a new install; each has a "Scrape daily" switch; at least one stays active).
   Jobs are (source, region) pairs, sequential, with the same per-site rate limits. A
   region-agnostic source (no city filter, e.g. ntpulsas) is crawled ONCE per run, not per region.
 - `Source.search_urls(types, region)` returns `[]` for regions the source does not cover. Verify

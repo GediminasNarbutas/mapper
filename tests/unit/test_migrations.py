@@ -33,10 +33,11 @@ def test_migrations_are_idempotent(tmp_path: Path) -> None:
         "007_dedupe_overrides.sql",
         "008_manual_location.sql",
         "009_link_check.sql",
+        "010_default_region_kaunas.sql",
     ]
     assert migrate(conn) == []  # second run applies nothing
     assert TABLES <= table_names(conn)
-    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 9
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 10
 
 
 def test_connection_pragmas(tmp_path: Path) -> None:
@@ -94,6 +95,7 @@ def test_005_backfills_existing_rows_to_palanga(tmp_path: Path) -> None:
         "007_dedupe_overrides.sql",
         "008_manual_location.sql",
         "009_link_check.sql",
+        "010_default_region_kaunas.sql",
     ]
 
     assert conn.execute("SELECT region FROM listings").fetchone()[0] == "palanga"
@@ -133,6 +135,7 @@ def test_006_repairs_duplicate_defaults_keeping_the_newest_then_enforces_uniquen
         "007_dedupe_overrides.sql",
         "008_manual_location.sql",
         "009_link_check.sql",
+        "010_default_region_kaunas.sql",
     ]
     rows = conn.execute("SELECT id, region, is_default FROM areas ORDER BY id").fetchall()
     assert [(r[1], r[2]) for r in rows] == [
@@ -187,3 +190,39 @@ def test_008_adds_manual_location_columns_empty_for_existing_rows(tmp_path: Path
         "scraped_geo_precision",
     ):  # fmt: skip
         assert row[column] is None
+
+
+def test_010_a_new_database_starts_on_kaunas(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "new.db")
+    migrate(conn)
+    regions = conn.execute("SELECT key, active FROM regions").fetchall()
+    assert [(r[0], r[1]) for r in regions] == [("kaunas", 1)]
+    state = conn.execute("SELECT value FROM app_state WHERE key = 'selected_region'").fetchone()
+    assert state[0] == "kaunas"
+
+
+def test_010_an_existing_install_keeps_its_regions(tmp_path: Path) -> None:
+    """A database that already has data (here: one area) must not be moved to Kaunas."""
+    conn = _v5_db(tmp_path)
+    conn.execute(
+        "INSERT INTO areas (geojson, is_default, created_at, region)"
+        " VALUES ('{}', 1, 't', 'palanga')"
+    )
+    conn.commit()
+    migrate(conn)
+    regions = conn.execute("SELECT key, active FROM regions").fetchall()
+    assert [(r[0], r[1]) for r in regions] == [("palanga", 1)]
+    state = conn.execute("SELECT value FROM app_state WHERE key = 'selected_region'").fetchone()
+    assert state[0] == "palanga"
+
+
+def test_010_listings_alone_also_keep_an_install_on_its_regions(tmp_path: Path) -> None:
+    conn = _v5_db(tmp_path)
+    conn.execute(
+        "INSERT INTO listings (source, source_id, url, first_seen, last_seen)"
+        " VALUES ('s', '1', 'https://x', 't', 't')"
+    )
+    conn.commit()
+    migrate(conn)
+    regions = conn.execute("SELECT key FROM regions").fetchall()
+    assert [r[0] for r in regions] == ["palanga"]

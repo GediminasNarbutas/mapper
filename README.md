@@ -3,16 +3,17 @@
 [![CI](https://github.com/GediminasNarbutas/mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/GediminasNarbutas/mapper/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/GediminasNarbutas/mapper/actions/workflows/codeql.yml/badge.svg)](https://github.com/GediminasNarbutas/mapper/actions/workflows/codeql.yml)
 
-A private, LAN-only real estate monitor for the Palanga / Kunigiškės / Šventoji coast. Once a day
-it scrapes sale listings (apartments, houses/cottages, land plots) from nine Lithuanian sites,
-keeps the ones inside a search polygon you can edit on the map, tracks price changes and removed
+A private, LAN-only real estate monitor for Lithuania's major cities and their surroundings:
+Kaunas (the default), Vilnius, Klaipėda, Šiauliai, Panevėžys, plus the coast around Palanga and
+Neringa. Once a day it scrapes sale listings (apartments, houses/cottages, land plots) from nine
+Lithuanian sites, keeps the ones inside a search polygon you can edit on the map, tracks price changes and removed
 listings, merges duplicates across sites, and pings a Discord channel about new listings, price
 drops and problems.
 
 ![Map with listings inside the editable search polygon](docs/img/map.jpg)
 
-The screenshot shows the map view: clustered markers inside the coastal search polygon, the
-region and area controls, the scrape status panel and the filters. The listings are invented demo
+The screenshot shows the map view (the Palanga region as an example): clustered markers inside the
+search polygon, the region and area controls, the scrape status panel and the filters. The listings are invented demo
 data, not scraped from any site; map tiles are © OpenStreetMap contributors.
 
 ## Responsible use
@@ -31,8 +32,8 @@ trimmed and redacted, and will be removed on request. Do not expose the app to t
 ## Features
 
 - **Regions**: pick the main city area to monitor from a dropdown left of "Search area":
-  Palanga (default), Neringa (Nida, Juodkrantė, Preila, Pervalka), Vilnius, Kaunas, Klaipėda,
-  Šiauliai, Panevėžys. Each region has its own search polygon (with history), listings and scrape
+  Kaunas (default, city and district), Vilnius (city and district), Klaipėda, Šiauliai, Panevėžys,
+  Palanga (with Šventoji and Kunigiškės) and Neringa (Nida, Juodkrantė, Preila, Pervalka). Each region has its own search polygon (with history), listings and scrape
   status; switching flies the map there. See "Regions" below.
 - **Nine sources**, one module each, polite by design: one run per day, 3 s + jitter between page
   loads, one page at a time per site.
@@ -144,7 +145,7 @@ uv run pytest
 - The dropdown in the top bar selects the region on screen; the choice is remembered by the server
   and shown in the URL (`?region=kaunas`; the URL wins on reload, so a link opens the same region).
 - **Active regions** are scraped by the daily run. A region becomes active the first time you
-  select it (Palanga is active from the start) and a hint offers "Scrape now" for just that
+  select it (Kaunas is active from the start; an install that already ran keeps its own selection) and a hint offers "Scrape now" for just that
   region. The **Scrape daily** switch next to the dropdown turns a region off or on again; at
   least one region must stay active. Listings of a region that is switched off stay in the
   database untouched (they are never marked removed because it was not scraped).

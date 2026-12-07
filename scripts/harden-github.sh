@@ -29,7 +29,15 @@ gh api -X PUT "repos/$REPO/actions/permissions/workflow" \
 gh api -X PUT "repos/$REPO/actions/permissions/fork-pr-contributor-approval" \
     -f approval_policy=all_external_contributors >/dev/null
 
-# 3. Rulesets (created only if no ruleset of that name exists).
+# 3. Merge policy: squash only (one commit per pull request on master, titled like the PR),
+# merged branches are deleted, auto-merge may be switched on per pull request.
+gh api -X PATCH "repos/$REPO" --input - >/dev/null <<'JSON'
+{"allow_squash_merge": true, "allow_merge_commit": false, "allow_rebase_merge": false,
+ "squash_merge_commit_title": "PR_TITLE", "squash_merge_commit_message": "PR_BODY",
+ "delete_branch_on_merge": true, "allow_auto_merge": true, "allow_update_branch": true}
+JSON
+
+# 4. Rulesets (created only if no ruleset of that name exists).
 existing=$(gh api "repos/$REPO/rulesets" --jq ".[].name")
 have() { grep -qx "$1" <<<"$existing"; }
 
@@ -63,5 +71,5 @@ JSON
 echo "created ruleset: protect release tags"
 fi
 
-echo "Done. Still manual: set the GHCR package to public after the first release (see"
-echo "docs/plans/2026-12-07-go-public.md, step D4)."
+echo "Done. Still manual: set the GHCR package to public after the first release"
+echo "(GitHub: your profile > Packages > mapper > Package settings > Change visibility)."

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 SEED_DIR = Path(__file__).parents[2] / "seed"
-DEFAULT_REGION = "palanga"
+DEFAULT_REGION = "kaunas"  # what a fresh install starts on; see migration 010
 NEAREST_CENTER_MAX_KM = 25.0
 BOX_MARGIN_DEG = 0.08  # slack around a region's polygon for geocoder hits
 

@@ -17,9 +17,10 @@ EDITED = {
 }
 
 
-def test_seed_is_loaded_on_first_start(client: TestClient, auth: tuple[str, str]) -> None:
+def test_seed_is_loaded_on_first_start(fresh_client: TestClient, auth: tuple[str, str]) -> None:
+    client = fresh_client  # a new install starts on Kaunas, so the first area is its seed
     body = client.get("/api/area", auth=auth).json()
-    assert body["geojson"] == SEED
+    assert body["geojson"] == default_polygon("kaunas")
     assert len(client.get("/api/area/history", auth=auth).json()) == 1
 
 

@@ -80,6 +80,20 @@ def open_map(page: Page, server: str, query: str = "") -> None:
     )
     page.goto(server + "/" + query)
     expect(page.locator("#list-body tr")).not_to_have_count(0)
+    # The map starts on Kaunas and jumps to the region's area once that is drawn; the marker
+    # layer is still re-clustering for a moment afterwards, and a row click made in that moment
+    # opens no popup. Wait until the view has stood still for 400 ms.
+    expect(page.locator(".leaflet-overlay-pane path").first).to_be_attached()
+    page.wait_for_function(
+        """() => {
+            const map = window.mapperMap;
+            const key = map.getCenter().toString() + map.getZoom();
+            const last = window.__settled;
+            if (!last || last.key !== key) window.__settled = { key, since: Date.now() };
+            return Date.now() - window.__settled.since > 400;
+        }""",
+        polling=100,
+    )
 
 
 def show(page: Page, where: tuple[float, float]) -> None:

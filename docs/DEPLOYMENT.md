@@ -230,7 +230,7 @@ docker compose ps                                                        # healt
 ```
 
 Then open `http://<SERVER_IP>:8080/` in a browser on the LAN, log in, and you should see the map
-with the default polygon along the coast.
+with the search polygon of the default region (Kaunas on a new install).
 
 ### 2.7 First scrape
 

@@ -7,8 +7,8 @@
 // explicit avoids broken marker icons if that guess ever fails.
 L.Icon.Default.imagePath = "/static/vendor/leaflet-1.9.4/images/";
 
-// Rough middle of the Palanga coast; area.js re-centers on the polygon once it is loaded.
-window.mapperMap = L.map("map").setView([55.95, 21.07], 11);
+// Rough middle of Kaunas (the default region); area.js re-centers on the polygon once loaded.
+window.mapperMap = L.map("map").setView([54.8985, 23.9036], 12);
 
 // OSM tile usage policy (https://operations.osmfoundation.org/policies/tiles/): visible
 // attribution, the current single-host URL (no a/b/c subdomains), and a valid Referer.
