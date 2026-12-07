@@ -25,6 +25,20 @@ uv run python scripts/check_fixtures.py
 
 CI runs the same checks plus CodeQL, a secret scan and a Docker build.
 
+## Check locally before you push
+
+Every push to a pull request starts several CI jobs (about six minutes of runner time), so do not
+use CI to find out whether the tests pass.
+
+- `bash scripts/check.sh` runs lint, format, fixture redaction and the unit tests (about a
+  minute). Use `bash scripts/check.sh --full` when you changed the UI, the API or the database:
+  it adds the browser tests.
+- Enable the bundled hook once, so a push runs the quick checks for you:
+  `git config core.hooksPath .githooks`.
+- Batch your commits and push once. Open the pull request as a **draft** until the local checks
+  pass; CI does not run on drafts, and "Ready for review" starts it. A newer push cancels the run
+  still going for the previous one.
+
 ## Rules that matter here
 
 - **Conventional Commits** (`feat(capital): ...`, `fix(ui): ...`, `docs: ...`). Tests come with the

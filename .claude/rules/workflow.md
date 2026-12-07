@@ -54,6 +54,13 @@ If a gate fails 3 times in a row on the same issue: stop, write the blocker into
   The user merges to master.
 - Commit messages: Conventional Commits. End with the attribution trailer configured by the harness.
 - Small commits within a milestone are fine. The tag marks the gate.
+- **Green locally before every push, and few pushes.** Run `bash scripts/check.sh` (ruff, format,
+  fixture check, unit tests) before `git push`, and `bash scripts/check.sh --full` (adds the
+  browser tests) when `app/web/`, the API or the database changed. Do not push to find out
+  whether tests pass: each push to a pull request starts about six minutes of CI jobs. Batch
+  commits, push once, open pull requests as drafts until local checks pass, and after a CI
+  failure reproduce and fix it locally before pushing again (Linux-only browser failures: run the
+  suite in the Playwright Linux image).
 - GitHub issues are closed only once the fix is on `master`, i.e. the pull request is merged (owner
   decision 2026-12-05). Never close an issue by hand while the fix is only on a work branch. In
   commits use `Refs #N`; put `Closes #N` in the pull request description so the merge closes it.

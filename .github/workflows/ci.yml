@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # Drafts are skipped: open the pull request as a draft until `bash scripts/check.sh` is green.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_call:
@@ -19,6 +21,7 @@ jobs:
   checks:
     name: Lint, unit tests, fixtures
     runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +39,7 @@ jobs:
   e2e:
     name: Browser tests
     runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +55,7 @@ jobs:
   audit:
     name: Dependency audit
     runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,6 +68,7 @@ jobs:
   docker:
     name: Docker image builds and starts
     runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -2,6 +2,8 @@ name: CodeQL
 
 on:
   pull_request:
+    # Drafts are skipped: open the pull request as a draft until `bash scripts/check.sh` is green.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   schedule:
@@ -10,9 +12,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analyze:
     runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     timeout-minutes: 30
     permissions:
       contents: read
