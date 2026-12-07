@@ -72,22 +72,49 @@ The container is hardened: non-root, read-only root filesystem, all capabilities
 You do all of this yourself; nothing here needs anyone else to have access to the server.
 Placeholders: `<SERVER_IP>` is the server's LAN IP (e.g. `192.168.1.10`).
 
-### Use the prebuilt image (no build on the server)
+### Install from the published image (no source, no build)
 
-Every release tag (`vX.Y.Z`) publishes `ghcr.io/gediminasnarbutas/mapper:X.Y.Z` (also `:X.Y` and
-`:latest` for stable releases; amd64 and arm64) with a signed build-provenance attestation and an
-SBOM. Instead of building from source:
+The recommended way. One folder holds everything: a compose file, `.env` and the data. No clone,
+no `mapper-src`, no build. Every release tag (`vX.Y.Z`) publishes
+`ghcr.io/gediminasnarbutas/mapper:X.Y.Z` (also `:X.Y` and `:latest` for stable releases; amd64 and
+arm64) with a signed build-provenance attestation and an SBOM. The package must be public (the
+owner sets that once); no login is needed to pull.
 
+```bash
+mkdir -p /mnt/user/appdata/mapper && cd /mnt/user/appdata/mapper
+BASE=https://raw.githubusercontent.com/GediminasNarbutas/mapper/master
+curl -fsSLo docker-compose.yml "$BASE/docker-compose.release.yml"
+curl -fsSLo .env "$BASE/.env.example"
+chmod 600 .env
+nano .env        # APP_USER, APP_PASSWORD (12+ characters), LAN_BIND_IP, PUBLIC_BASE_URL, ...
+mkdir data && chown 99:100 data && chmod 700 data   # nobody:users, matches PUID/PGID (create it
+                                                      # yourself, or Docker makes it root-owned)
+docker compose up -d
 ```
-docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --no-build
+
+For a pinned version set `MAPPER_VERSION=1.0.0` in `.env` (default `latest`). The folder then
+contains `docker-compose.yml`, `.env`, `data/` (database, browser profiles, thumbnails, logs) and
+optionally `secrets/`; `DATA_PATH` and `SECRETS_DIR` default to `./data` and `./secrets` next to
+the compose file, so nothing else needs setting. `docker-compose.release.yml` is the repository's
+`docker-compose.yml` with only the image source swapped (a test keeps them identical), so the
+hardening and resource limits are the same.
+
+Verify (below, 2.6) and update with:
+
+```bash
+cd /mnt/user/appdata/mapper
+docker compose pull && docker compose up -d     # not during a scrape: it recreates the container
 ```
 
-`docker-compose.release.yml` only swaps the image, so `.env`, the hardening and the resource limits
-are identical. Set `MAPPER_VERSION=1.0.0` in `.env` to pin a release (default `latest`). To update:
-`docker compose -f docker-compose.yml -f docker-compose.release.yml pull`, then the `up` command
-again (not during a scrape: it recreates the container). The version appears in the side panel as
-usual. You still need `docker-compose.yml` and `.env`, but not the source tree or `.git`.
-Verify an image: `gh attestation verify oci://ghcr.io/gediminasnarbutas/mapper:X.Y.Z --owner GediminasNarbutas`.
+The version shows in the side panel as usual. Verify an image:
+`gh attestation verify oci://ghcr.io/gediminasnarbutas/mapper:X.Y.Z --owner GediminasNarbutas`.
+In the Unraid Compose Manager, create a stack and point its compose file at
+`/mnt/user/appdata/mapper/docker-compose.yml`; the rest of this chapter (2.1 to 2.9) describes the
+build-from-source route and the settings that apply to both (`.env` values, secrets files, CAPTCHA).
+
+### Build from source instead (2.1 to 2.9)
+
+Only needed if you want to run unreleased code or change it.
 
 ### 2.1 Install Compose Manager
 
