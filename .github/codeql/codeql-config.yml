@@ -1,0 +1,6 @@
+# Saved third-party pages used as parser test data. They contain the original sites' own
+# JavaScript, which is never served or run by this project, so scanning it only produces
+# alerts about code we do not own (eight of them at the first public scan).
+name: mapper CodeQL config
+paths-ignore:
+  - tests/sources/fixtures

@@ -572,7 +572,8 @@ def test_unautomated_solve_window_opens_app_mode_on_a_placeholder(tmp_path, monk
     # A real web page as app start page is never seen by the attached Playwright, so the
     # window opens on a local placeholder and begin_solve navigates it to the blocked page.
     assert f"--app={mod.SOLVE_PLACEHOLDER_PAGE}" in args
-    assert not any("example.com" in a for a in args)
+    # The blocked page is not an argument: no argument (not even after "--app=") is a web URL.
+    assert not any(a.removeprefix("--app=").startswith(("http://", "https://")) for a in args)
     assert "about:blank" not in args
     assert kwargs["env"]["DISPLAY"] == ":99"
 
