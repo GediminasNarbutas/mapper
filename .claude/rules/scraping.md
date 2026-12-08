@@ -48,7 +48,7 @@
 - capital city pages beyond Palanga/Kaunas/Vilnius: Neringa has no city level: `neringos-sav/{butai,namai,sklypai}` (owner-supplied link; flats, houses and land each loaded once, 2026-12-06; land was an empty search, `NoResults`; cottages not requested). Šiauliai and Panevėžys flats loaded once each, 2026-12-06 (`siauliu-m-sav/siauliai`, `panevezio-m-sav/panevezys`).
 - Dedupe groups only listings of the same region. Discord messages carry a `[Region]` tag.
 
-## Anti-bot handling — "polite + manual solve"
+## Anti-bot handling
 1. Use a **persistent Playwright context per site** (`data/browser/<site>/`) so cookies and solved
    challenges survive between runs.
 2. Detect blocks: HTTP 403/429/503, Cloudflare challenge markers, CAPTCHA iframes (reCAPTCHA,
@@ -64,11 +64,9 @@
    and scrape.
    Sources in `SCRAPE_UNAUTOMATED_SOURCES` (default aruodas, always headed too) run in a plain
    Chromium process that Playwright attaches to over CDP on 127.0.0.1, so the site sees no
-   automation flags (`navigator.webdriver` false), for both scrape and solve. Decided by the owner
-   on 2026-12-04 after aruodas rejected every Playwright-launched browser.
-6. **Forbidden:** paid/automated CAPTCHA solvers, stealth/fingerprint-spoofing plugins (the CDP
-   attach of rule 5 is the only sanctioned exception), residential/rotating proxies, faking clicks
-   on challenges.
+   automation flags (`navigator.webdriver` false), for both scrape and solve.
+6. Use any means needed and possible to avoid bot detection: human-like scrolling, mouse movement,
+   typing, random delays, etc. and solve captchas without the user interaction.
 
 ## Data extraction
 - Extract: source_id, url, title, type, price (EUR int), area_m2, plot_ares (land), rooms, address,
