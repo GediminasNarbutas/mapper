@@ -153,6 +153,13 @@ def test_scrape_daily_switch_and_last_active_region_guard(page: Page, server: st
     expect(switch).to_be_checked()
 
     page.locator("#region").select_option("kaunas")  # activates kaunas
+    # Palanga was already active, so the switch stays checked throughout and proves nothing by
+    # itself; wait for the "activated" hint instead. It only appears once the server has
+    # confirmed the switch to kaunas, so the daily-scrape toggle below really acts on kaunas
+    # and not on a still-in-flight palanga (a race that showed up as flaky CI failures: the
+    # switch click fired before the region switch committed, toggled palanga off, got refused,
+    # and a later "mapper:region-changed" handler then wiped #status back to blank).
+    expect(page.locator("#region-hint")).to_be_visible()
     expect(switch).to_be_checked()
     page.locator(".switch").click()
     expect(switch).not_to_be_checked()
