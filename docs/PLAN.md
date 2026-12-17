@@ -128,7 +128,7 @@ For each one: fixtures → parser tests → implementation → live smoke test �
 
 ## M7 — Sources batch B: classifieds
 - [x] skelbiu.lt: parser implemented in M8 from manually solved captures (see Blockers); production relies on the manual-solve flow when Cloudflare challenges
-- [x] rinka.lt (category path + site's own `cities[]=89` filter, `per_page=24`; robots: no restrictions; own next-page URL because the site's pagination links drop the city filter; detail page gives area/rooms/plot/street, no coordinates exist)
+- [x] rinka.lt (city slug as a path prefix, `/palanga/<category path>?per_page=24`, since the site's 2026-12 rebuild ignores the `cities[]` filter; robots: no restrictions; own next-page URL built from the current one, "Pirmyn >" link as the more-pages signal; detail page gives area/rooms/plot/street, no coordinates exist)
 - [x] kampas.lt (`/butai-palangoje`, `/namai-palangoje`, `/sodo-namai-palangoje`, `/sklypai-palangoje`, `?page=N`; robots forbid every other query string; detail page coordinates from the minified Nuxt state; thumbnails on i.kampas.lt)
 - **Acceptance / Review:** as M6
 

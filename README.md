@@ -196,7 +196,7 @@ uv run pytest
 | kurortont.lt | working | Palanga only; sold cards skipped; geocoded |
 | capital.lt | working | coordinates from the detail page; all seven regions (Neringa: flats, houses; its land search is empty); districts: Kauno r. and Vilniaus r. (flats, houses, land) |
 | ntpulsas.lt | working | whole catalogue crawled once per run; region from the address/coordinates (Palanga, Klaipėda, Neringa) |
-| rinka.lt | working | the site's own city filter (ids per region, plus Kauno r. / Vilniaus r.); geocoded |
+| rinka.lt | working | the site's own city path slugs (per region, plus Kauno r. / Vilniaus r.); geocoded |
 | kampas.lt | working | coordinates from the detail page; locative path slugs per region (+ `-kauno-rajone`, `-vilniaus-rajone` for apartments, houses and land) |
 | aruodas.lt | manual solve expected | PerimeterX blocks headless access; challenges are solved by hand (confirmed working by the owner, 2026-12-05); Kaunas/Vilnius also `kauno-rajone`/`vilniaus-rajone` |
 | skelbiu.lt | manual solve expected | Cloudflare challenge; same status as aruodas.lt; Kaunas/Vilnius also district ids 63/466 |

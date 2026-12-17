@@ -37,7 +37,8 @@
   then the district's. District URLs (verified 2026-12-05 from the sites' own links/markup, one
   load per site): aruodas `kauno-rajone`/`vilniaus-rajone` (owner-confirmed), skelbiu
   `cities=63`/`466` (owner-supplied), kampas `-kauno-rajone`/`-vilniaus-rajone`, rinka
-  `cities[]=22`/`3`. kampas also has `/namai-` and `/sklypai-` `kauno-rajone` (each page loaded
+  `/kauno-r/` (loaded live 2026-12-18) and `/vilniaus-r/` (pattern-derived, not loaded) city path
+  prefixes: the old `cities[]` query filter is ignored since the site's 2026-12 rebuild. kampas also has `/namai-` and `/sklypai-` `kauno-rajone` (each page loaded
   once, 2026-12-05; the `vilniaus-rajone` links were seen on those pages but not loaded). capital
   has all three categories for both districts (each loaded once, 2026-12-05):
   `.../pirkti/butai/kauno-r-sav`, `.../pirkti/kauno-r-sav/{namai,sklypai}` and
