@@ -1,13 +1,16 @@
 """rinka.lt - a national classifieds site (cars, real estate, ...). Private sellers and agents.
 
-robots.txt (fetched 2026-11-10), `User-agent: *`: `Disallow:` (empty = everything allowed).
-No restrictions on the paths or query strings used below.
+robots.txt (re-read 2026-12-18): only Cloudflare's commented "content signals" notice, no
+`User-agent` / `Disallow` lines and no actual Content-Signal directives, so nothing restricts
+any path or query string used below (on 2026-11-10 it read `User-agent: *`, `Disallow:` empty).
 
 The site was rebuilt (Next.js) in 2026-12: the `cities[]=<id>` query filter is now IGNORED (it
 lists all of Lithuania, 320 flats), the city is a path prefix slug instead (the site's own search
-bar builds `/<city-slug>/<category path>`). Slugs (`CITY_SLUGS`) seen in the site's own data:
-palanga, kaunas, vilnius, klaipeda, siauliai, panevezys; `kauno-r` (district) was loaded live
-(2026-12-18). `vilniaus-r` and `neringa` follow the same pattern but were NOT loaded.
+bar builds `/<city-slug>/<category path>`). Slugs (`CITY_SLUGS`) seen in the site's own page data
+on 2026-12-18: palanga (id 89), kaunas, vilnius, klaipeda, siauliai, panevezys; `kauno-r`
+(district) was loaded live (2026-12-18). `vilniaus-r` and `neringa` are pattern-derived, NOT
+loaded. A page whose `input[name=city]` is empty means the site ignored the city: `parse_list`
+raises instead of walking the whole country.
 Search URLs (Palanga includes Šventoji, Monciškės, Kunigiškės: the card says "Palanga" and the
 detail page the settlement):
     /palanga/nekilnojamojo-turto-skelbimai/parduodami-butai?per_page=24    apartments
@@ -20,9 +23,10 @@ URLs come first, then the district's. District cards (recognised by the first pa
 "Kauno r." / "Vilniaus r." in their address, and `parse_detail` keeps that town: with the city
 name Nominatim misses and the listing would sit at the city centre.
 
-Pagination: there is no `rel="next"` any more; the next link is an `<a>` reading "Pirmyn >". The
-parser only uses its presence as a "there is more" signal and builds the next URL itself from the
-current one (same path and query, page + 1).
+Pagination: there is no `rel="next"` any more; the next link is an `<a href>` reading "Pirmyn >"
+inside `ul.pagging`, whose `page` value must be above the current page. Only its presence is used
+as a "there is more" signal; the next URL is built from the current one (same path and query,
+page + 1).
 
 Data: server-rendered cards `#adsBlock > .ad` (schema.org Product microdata). The link is an empty
 `a.ad-hit` with a RELATIVE href (`/skelbimas/<slug>-id-<digits>`), the title is `span.title`,
@@ -36,9 +40,9 @@ Detail pages also hold the seller's phone and name; the parser never reads them.
 A region with no ads in a category gets a page WITHOUT `#adsBlock`: `section.ads-listing` holds
 `.alert` "Skelbimų nerasta." and the header says "Rasta 0 skelbimų" (HTML comments split the
 number from the words; get_text skips them; fixture
-list_land_neringa_empty.html). `parse_list` raises `NoResults` for it (the runner treats that as
-a genuine empty result); any other page without `#adsBlock` still raises (markup changed or
-blocked).
+list_land_neringa_empty.html). A page whose `#adsBlock` is present but has no cards and says the
+same also counts. `parse_list` raises `NoResults` for it (the runner treats that as a genuine
+empty result); any other page without `#adsBlock` still raises (markup changed or blocked).
 
 Wanted ads ("perku", "ieškau") and rentals that slip into a sale category are skipped by title.
 """
@@ -121,7 +125,7 @@ def _to_listing(card: Tag, kind: ListingType, district: str | None = None) -> Ra
     if link is None or title_tag is None:
         return None
     url = urljoin(BASE, str(link["href"]))  # the site's links are relative
-    match = _ID.search(url)
+    match = _ID.search(urlsplit(url).path.rstrip("/"))  # not the query or fragment
     if not match or not is_https_on_domain(url, DOMAIN):
         return None
     title = " ".join(title_tag.get_text().split())
@@ -192,6 +196,21 @@ def _is_no_results_page(soup: BeautifulSoup) -> bool:
     return re.search(r"Rasta\s+0\s+skelbim", " ".join(section.get_text().split())) is not None
 
 
+def _page_of(url: str) -> int:
+    values = [v for k, v in parse_qsl(urlsplit(url).query) if k == "page" and v.isdigit()]
+    return int(values[0]) if values else 1
+
+
+def _has_next_link(soup: BeautifulSoup, page_url: str) -> bool:
+    """A "Pirmyn >" link in the pagination list that leads to a LATER page. A text-only, href-less
+    (disabled) or backward link, or one outside `ul.pagging`, does not count."""
+    current = _page_of(page_url)
+    return any(
+        a.get_text(strip=True).startswith("Pirmyn") and _page_of(str(a["href"])) > current
+        for a in soup.select("ul.pagging a[href]")
+    )
+
+
 class Rinka:
     name = "rinka"
     domain = DOMAIN
@@ -210,11 +229,19 @@ class Rinka:
 
     def parse_list(self, html: str, page_url: str) -> tuple[list[RawListing], str | None, int]:
         soup = BeautifulSoup(html, "html.parser")
+        city_field = soup.select_one("input[name=city]")
+        if city_field is not None and not str(city_field.get("value") or "").strip():
+            # The failure of 2026-12: the site ignored the (old) city filter and listed the whole
+            # country. Fail visibly instead of crawling it.
+            raise ValueError(
+                f"rinka.lt ignored the city filter (city field empty) {page_url[:200]}"
+            )
         block = soup.select_one("#adsBlock")
-        if block is None:
+        if block is None or not block.select(":scope > .ad"):
             if _is_no_results_page(soup):
                 raise NoResults(f"rinka.lt shows its no-results page for {page_url[:200]}")
-            raise ValueError("rinka.lt page has no #adsBlock (markup changed)")
+            if block is None:
+                raise ValueError("rinka.lt page has no #adsBlock (markup changed)")
         kind = _kind_of(page_url)
         district = _district_town(page_url)
         listings: dict[str, RawListing] = {}
@@ -222,8 +249,8 @@ class Rinka:
         for card in cards:
             if (parsed := _to_listing(card, kind, district)) and parsed.source_id not in listings:
                 listings[parsed.source_id] = parsed
-        has_next = any(a.get_text(strip=True).startswith("Pirmyn") for a in soup.find_all("a"))
-        return list(listings.values()), _next_page_url(page_url) if has_next else None, len(cards)
+        next_url = _next_page_url(page_url) if _has_next_link(soup, page_url) else None
+        return list(listings.values()), next_url, len(cards)
 
     def parse_detail(self, html: str, listing: RawListing) -> RawListing:
         """Area, rooms, plot and a street-level address from the attribute list."""

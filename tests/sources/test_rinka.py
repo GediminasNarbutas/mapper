@@ -61,8 +61,64 @@ def test_apartments_first_page_reads_relative_links_and_keeps_the_city_path() ->
 
 def test_next_url_increments_an_existing_page_parameter() -> None:
     page_url = f"{CAT}/parduodami-butai?{FILTER}&page=2"
-    _, next_url, _ = SOURCE.parse_list(load("list_apartments_p1.html"), page_url)
+    html = load("list_apartments_p1.html").replace("page=2&amp;", "page=3&amp;")  # a page-2 view
+    _, next_url, _ = SOURCE.parse_list(html, page_url)
     assert next_url == f"{CAT}/parduodami-butai?per_page=24&page=3"
+
+
+def test_pirmyn_link_that_does_not_lead_forward_is_no_next_page() -> None:
+    page_url = f"{CAT}/parduodami-butai?{FILTER}"
+    html = load("list_apartments_p1.html")
+    # a "Pirmyn" that points at the current page, or has no href at all (disabled)
+    assert SOURCE.parse_list(html.replace("page=2&amp;", "page=1&amp;"), page_url)[1] is None
+    link = "/palanga/nekilnojamojo-turto-skelbimai/parduodami-butai?page=2&amp;per_page=24"
+    disabled = html.replace(f'<a href="{link}">Pirmyn', "<a>Pirmyn")
+    assert "<a>Pirmyn" in disabled
+    assert SOURCE.parse_list(disabled, page_url)[1] is None
+
+
+def test_pirmyn_text_outside_the_pagination_block_is_ignored() -> None:
+    page_url = f"{CAT}/parduodami-butai?{FILTER}"
+    html = load("list_apartments_p3.html").replace(
+        "</main>", '<a href="/x?page=9">Pirmyn &gt;</a></main>'
+    )
+    assert SOURCE.parse_list(html, f"{page_url}&page=3")[1] is None
+
+
+def test_empty_results_grid_with_zero_count_is_no_results() -> None:
+    html = (
+        '<html><body><section class="ads-listing"><div class="listControlBlock">'
+        'Rasta <!-- -->0<!-- --> skelbimų</div><div id="adsBlock" class="grid"></div>'
+        "</section></body></html>"
+    )
+    with pytest.raises(NoResults):
+        SOURCE.parse_list(html, f"{CAT}/parduodami-sklypai")
+
+
+def test_empty_results_grid_without_the_zero_count_is_not_an_error_by_itself() -> None:
+    html = '<html><body><section class="ads-listing"><div id="adsBlock"></div></section></body>'
+    assert SOURCE.parse_list(html, f"{CAT}/parduodami-sklypai") == ([], None, 0)
+
+
+def test_empty_city_field_means_the_site_ignored_the_city_filter() -> None:
+    html = load("list_apartments_p1.html").replace('value="Palanga"', 'value=""')
+    assert 'name="city" value=""' in html
+    with pytest.raises(ValueError, match="city filter"):
+        SOURCE.parse_list(html, f"{CAT}/parduodami-butai?{FILTER}")
+
+
+def test_missing_city_field_is_tolerated() -> None:
+    html = load("list_apartments_p1.html")
+    field = '<input type="text" placeholder="Miestas" readonly="" name="city" value="Palanga">'
+    html = html.replace(field, "")
+    assert 'name="city"' not in html
+    assert SOURCE.parse_list(html, f"{CAT}/parduodami-butai?{FILTER}")[0]
+
+
+def test_card_links_with_query_or_trailing_slash_still_give_an_id() -> None:
+    html = load("list_apartments_p1.html").replace('-id-5083765"', '-id-5083765/?ref=x"')
+    listings, _, _ = SOURCE.parse_list(html, f"{CAT}/parduodami-butai?{FILTER}")
+    assert listings[0].source_id == "5083765"
 
 
 def test_apartments_last_page_has_no_next() -> None:
