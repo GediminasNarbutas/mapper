@@ -375,6 +375,22 @@ shows as Chromium crashing ("Target crashed", "Target closed") or the container 
 `OOMKilled=true` / exit code 137 in `docker inspect mapper-app-1`. The app itself runs one uvicorn
 worker (no `--workers`), so more CPU cores mostly help Chromium.
 
+### 2.10c Behind a reverse proxy (nginx, Nginx Proxy Manager)
+
+Optional, for opening the app by a LAN name such as `mapper.lan` through nginx. The app keeps its
+own password and its own checks, so the proxy must pass requests through unchanged:
+
+| Setting | Why |
+|---|---|
+| `proxy_set_header Host $host;` (NPM: *Advanced* tab) | The app compares the browser's `Origin` with `Host` on every save. nginx's default `Host` is the upstream `ip:port`, so every save would fail with `403 Cross-origin request rejected` |
+| The name in `ALLOWED_HOSTS` (or as the host of `PUBLIC_BASE_URL`) | With the line above, `Host` is the name, so the name (not the IP of nginx or the server) must be on the allow-list |
+| No nginx password on this host (NPM: Access List *Publicly Accessible*) | An nginx login does not reach the app, which then asks again: the prompt keeps coming back. If you want both, enable *Pass Auth to Host* and use the app's credentials |
+| `Authorization` header not cleared (no `proxy_set_header Authorization "";`) | Same endless prompt |
+| WebSocket upgrade on (NPM: *Websockets Support*) | The CAPTCHA viewer (noVNC) is a WebSocket |
+| Proxy on a LAN address | The app only accepts LAN client IPs; nginx's own address is the client it sees |
+
+Keep the proxy LAN-only: no router port forwarding to it.
+
 ### 2.11 Troubleshooting
 
 | Symptom | Cause / fix |
@@ -383,7 +399,8 @@ worker (no `--workers`), so more CPU cores mostly help Chromium.
 | Container restarts, log says `unable to open database file` or `Permission denied` | `DATA_PATH` is not writable by `PUID:PGID`. `chown -R 99:100 /mnt/user/appdata/mapper`. |
 | Chromium crashes ("Target closed", "out of memory") | `/dev/shm` too small; compose sets `shm_size: 1gb`. Check you did not remove it, and that the server has free RAM. |
 | `docker compose ps` shows `unhealthy` | `docker compose logs app` for the startup error. Usual causes: password shorter than 12 characters, `APP_PASSWORD_FILE` not readable by uid 99, bad `PUBLIC_BASE_URL`. |
-| Browser shows `400 Host not allowed` | You opened the app with a name/IP that is not on the allow-list. `LAN_BIND_IP`, `localhost` and the host of `PUBLIC_BASE_URL` are allowed automatically; add anything else (DNS name, second IP) to `ALLOWED_HOSTS` (no port) and restart. |
+| Browser shows `400 Host not allowed` | You opened the app with a name/IP that is not on the allow-list. `LAN_BIND_IP`, `localhost` and the host of `PUBLIC_BASE_URL` are allowed automatically; add anything else (DNS name, second IP) to `ALLOWED_HOSTS` (no port) and restart. The log shows the refused name as `event=host_rejected host=...`; a wrong password shows as `event=login_failed`. |
+| Login prompt keeps coming back through a reverse proxy, but `ip:port` works | The proxy asks for its own password or drops the `Authorization` header; see 2.10c. No `event=login_failed` in the log = the app never got a password. |
 | `429 Too many failed logins` | 5 wrong passwords in 5 minutes lock the source IP for 5 minutes. Behind Docker NAT every LAN client may share one source IP, so one person's typos lock out everybody; wait it out. |
 | `403 Forbidden` from a LAN machine | The app saw a non-LAN client IP (e.g. through a reverse proxy or VPN with a public range). Only 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fc00::/7 and fe80::/10 are accepted. |
 | aruodas fails with `Chromium exited before opening its debugging port` | The browser profile kept a stale Chromium lock (`data/browser/<site>/Singleton*`) from a killed Chromium or a previous container (every rebuild changes the hostname). The app now removes such stale locks before launching (log: `event=stale_profile_lock_removed`). If it still happens, another Chromium really uses the profile; stop it, or delete `data/browser/<site>/Singleton*` by hand. The error quotes Chromium's own last output lines (full log: `data/browser/<site>.chromium.log`). Never run two app instances on the same `data/` folder: the app cannot tell their locks from stale ones. |

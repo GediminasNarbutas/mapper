@@ -84,6 +84,17 @@ def test_price_drop_shows_old_new_and_percent() -> None:
     assert "100 000 €" in description and "90 000 €" in description and "10%" in description
 
 
+def test_price_drop_digest_also_shows_old_new_and_percent() -> None:
+    rec = Recorder()
+    events = [
+        Event(price=90_000 + i, old_price=100_000 + i, url=f"https://fake.lt/{i}")
+        for i in range(DIGEST_THRESHOLD + 1)
+    ]
+    notifier(rec).price_drops(events, DOMAINS)
+    lines = rec.bodies[0]["embeds"][0]["description"].splitlines()
+    assert "100 000 € → 90 000 € (−10%)" in lines[0]
+
+
 def test_mentions_are_disabled_and_text_defanged() -> None:
     rec = Recorder()
     nasty = Event(title="@everyone [click](https://evil.example) **bold** @here")
