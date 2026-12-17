@@ -259,6 +259,11 @@ def install_security(app: FastAPI, settings: Settings) -> None:
         if not is_lan_address(client_host):
             response = JSONResponse({"detail": "Forbidden"}, status_code=403)
         elif not host_allowed(request.headers.get("host"), settings):
+            # Logged so a name missing from ALLOWED_HOSTS is visible in the log, not just in the
+            # browser. repr() + truncation: the header is client-controlled text.
+            logger.warning(
+                "event=host_rejected host=%r ip=%s", (request.headers.get("host") or "")[:100], ip
+            )
             response = JSONResponse({"detail": "Host not allowed"}, status_code=400)
         elif needs_auth and (wait := throttle.retry_after(ip)):
             response = JSONResponse(
@@ -287,6 +292,7 @@ def install_security(app: FastAPI, settings: Settings) -> None:
             headers = {"WWW-Authenticate": 'Basic realm="mapper"'}
             if authorization or solve_token is not None:
                 throttle.record_failure(ip)
+                logger.warning("event=login_failed ip=%s path=%s", ip, request.url.path)
             if solve_token is not None:
                 headers = {}  # no login prompt popping up over the solve page
             response = JSONResponse({"detail": "Unauthorized"}, status_code=401, headers=headers)

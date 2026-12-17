@@ -69,6 +69,14 @@ def format_price(price: int | None) -> str:
     return "price n/a" if price is None else f"{price:,} €".replace(",", " ")
 
 
+def price_text(price: int | None, old_price: int | None) -> str:
+    """'300 000 € → 297 000 € (−1%)' for a drop, else just the price."""
+    if old_price is not None and price is not None and old_price > 0:
+        pct = (old_price - price) / old_price * 100
+        return f"{format_price(old_price)} → {format_price(price)} (−{pct:.0f}%)"
+    return format_price(price)
+
+
 class Notifier:
     def __init__(
         self,
@@ -137,12 +145,10 @@ class Notifier:
     def _listing_embed(
         self, event: Any, domains: dict[str, str], *, color: int, old_price: int | None = None
     ) -> dict[str, Any]:
-        if old_price is not None and event.price is not None and old_price > 0:
-            pct = (old_price - event.price) / old_price * 100
-            price_text = f"{format_price(old_price)} → {format_price(event.price)} (−{pct:.0f}%)"
-        else:
-            price_text = format_price(event.price)
-        description = f"{price_text} · {clean(event.type, 20)} · {clean(event.source, 40)}"
+        description = (
+            f"{price_text(event.price, old_price)} · {clean(event.type, 20)} · "
+            f"{clean(event.source, 40)}"
+        )
         also_on = getattr(event, "also_on", None)
         if also_on:  # same property on other sites (cross-site dedupe)
             description += " · also on " + ", ".join(clean(s, 40) for s in also_on)
@@ -177,7 +183,8 @@ class Notifier:
                 also_text += " (possibly the same as " + ", ".join(clean(s, 40) for s in possibly)
                 also_text += ")"
             lines.append(
-                f"{region_tag(getattr(e, 'region', None))}{format_price(e.price)} · "
+                f"{region_tag(getattr(e, 'region', None))}"
+                f"{price_text(e.price, getattr(e, 'old_price', None))} · "
                 f"{clean(e.type, 20)} · {clean(e.title, 80)}"
                 f"{also_text}{suffix}"
             )
