@@ -80,19 +80,14 @@ def test_capital_urls() -> None:
 
 
 def test_rinka_urls() -> None:
-    ids = {r: parse_qs(urlsplit(urls("rinka", r)[0]).query)["cities[]"] for r in REGION_KEYS}
-    assert ids == {
-        "palanga": ["89"], "neringa": ["96"], "vilnius": ["2"], "kaunas": ["21"],
-        "klaipeda": ["58"], "siauliai": ["48"], "panevezys": ["38"],
-    }  # fmt: skip
-    base = "https://www.rinka.lt/nekilnojamojo-turto-skelbimai"
+    slugs = {r: urlsplit(urls("rinka", r)[0]).path.split("/")[1] for r in REGION_KEYS}
+    assert slugs == {r: r for r in REGION_KEYS}  # the city slug is a path prefix
+    cat = "nekilnojamojo-turto-skelbimai"
+    # The query filter `cities[]` is ignored by the site since 2026-12 (it lists all of Lithuania).
     assert urls("rinka", "kaunas") == [
-        f"{base}/parduodami-butai?cities%5B%5D=21&per_page=24",
-        f"{base}/parduodami-namai?cities%5B%5D=21&per_page=24",
-        f"{base}/parduodami-sklypai?cities%5B%5D=21&per_page=24",
-        f"{base}/parduodami-butai?cities%5B%5D=22&per_page=24",
-        f"{base}/parduodami-namai?cities%5B%5D=22&per_page=24",
-        f"{base}/parduodami-sklypai?cities%5B%5D=22&per_page=24",
+        f"https://www.rinka.lt/{city}/{cat}/parduodami-{kind}?per_page=24"
+        for city in ("kaunas", "kauno-r")
+        for kind in ("butai", "namai", "sklypai")
     ]
 
 
@@ -247,7 +242,7 @@ def test_capital_kaunas_page() -> None:
 def test_rinka_kaunas_page_and_detail_town() -> None:
     url = rinka.SOURCE.search_urls(("apartment",), "kaunas")[0]
     listings, _, raw = rinka.SOURCE.parse_list(load("rinka", "list_kaunas_apartments.html"), url)
-    assert raw == 3 and len(listings) == 3
+    assert raw == 6 and len(listings) == 4  # "Perku butą", "Perkame ..." are wanted ads
     assert {item.address for item in listings} == {"Kaunas"}
     # parse_detail names the listing's own town, not Palanga.
     import dataclasses
@@ -270,8 +265,8 @@ def test_district_urls_follow_the_city_urls() -> None:
     assert [parse_qs(urlsplit(u).query)["cities"] for u in urls("skelbiu", "vilnius")] == [
         ["465"], ["465"], ["465"], ["466"], ["466"], ["466"],  # Vilniaus r. id from the user
     ]  # fmt: skip
-    assert [parse_qs(urlsplit(u).query)["cities[]"] for u in urls("rinka", "vilnius")] == [
-        ["2"], ["2"], ["2"], ["3"], ["3"], ["3"],
+    assert [urlsplit(u).path.split("/")[1] for u in urls("rinka", "vilnius")] == [
+        "vilnius", "vilnius", "vilnius", "vilniaus-r", "vilniaus-r", "vilniaus-r",
     ]  # fmt: skip
     assert urls("kampas", "vilnius")[-3:] == [
         f"https://www.kampas.lt/{c}-vilniaus-rajone" for c in ("butai", "namai", "sklypai")
@@ -314,7 +309,7 @@ def test_district_urls_use_only_robots_allowed_forms() -> None:
             query = set(parse_qs(urlsplit(url).query))
             assert query <= {
                 "skelbiu": {"category_id", "cities"},
-                "rinka": {"cities[]", "per_page"},
+                "rinka": {"per_page"},
             }.get(name, set()), url
 
 
@@ -369,15 +364,18 @@ def test_rinka_empty_district_search_is_no_results() -> None:
     from app.scraping.base import NoResults
 
     url = rinka.SOURCE.search_urls(("land",), "kaunas")[-1]
-    assert url.endswith("cities%5B%5D=22&per_page=24")
+    assert url.endswith("/kauno-r/nekilnojamojo-turto-skelbimai/parduodami-sklypai?per_page=24")
     with pytest.raises(NoResults):
         rinka.SOURCE.parse_list(load("rinka", "list_land_neringa_empty.html"), url)
 
 
-def test_rinka_district_pagination_keeps_the_district_filter() -> None:
+def test_rinka_district_pagination_keeps_the_district_path() -> None:
     url = rinka.SOURCE.search_urls(("apartment",), "kaunas")[-1]
-    _, next_url, _ = rinka.SOURCE.parse_list(load("rinka", "list_apartments_p1.html"), url)
-    assert next_url is not None and "cities%5B%5D=22" in next_url and "page=2" in next_url
+    _, next_url, _ = rinka.SOURCE.parse_list(load("rinka", "list_kaunas_apartments.html"), url)
+    assert next_url == (
+        "https://www.rinka.lt/kauno-r/nekilnojamojo-turto-skelbimai/parduodami-butai"
+        "?per_page=24&page=2"
+    )
 
 
 # ---- district addresses reach the geocoder as "..., Kauno r." (never as the city) ---------------
@@ -481,7 +479,7 @@ def test_kampas_district_prefix_is_dropped_but_city_cards_are_unchanged() -> Non
 
 def test_rinka_district_page_cards_get_the_district_town() -> None:
     url = rinka.SOURCE.search_urls(("apartment",), "kaunas")[1]
-    assert "cities%5B%5D=22" in url
+    assert "/kauno-r/" in url
     listings, next_url, raw = rinka.SOURCE.parse_list(
         load("rinka", "list_apartments_kauno_r.html"), url
     )

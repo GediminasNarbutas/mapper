@@ -101,7 +101,7 @@ klaipeda, siauliai, panevezys). A source declares what it can search and returns
 - `regions: frozenset[str]` lists the region keys the source covers (`frozenset(CITY_SLUGS)`).
 - `search_urls(types, region)` returns the first results page per type for THAT region, or `[]`
   for a region it does not cover. Build the URL from a per-region table (`CITY_SLUGS`,
-  `CITY_IDS`, ...), never from page data, and use only the query parameters robots.txt allows.
+  `SKELBIU_CITY_IDS`, ...), never from page data, and use only the query parameters robots.txt allows.
   Golden-URL tests per region belong in `tests/sources/test_region_support.py`.
 - Parsers must not hard-code "Palanga": the address suffix is the region's town
   (`REGIONS[region].town`), where the region comes from the page URL (`_kind_of(page_url)` returns
