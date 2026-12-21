@@ -2,7 +2,7 @@
 # only drives the browser build that ships in the same-version image.
 # Pinned by digest (multi-arch index) so a rebuilt tag upstream cannot change what we run; to
 # update: bump the tag, then `docker buildx imagetools inspect <image>:<tag>` and paste the digest.
-FROM mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0 AS base
+FROM mcr.microsoft.com/playwright/python:v1.66.1-noble@sha256:1d5f6a9023d01cfbde83df74ac04bd7993bdde2ca3533ae78d1d06db8a2bc9f2 AS base
 
 # Throwaway stage: works out which build this is. It is the only place that sees the .git folder;
 # the final image gets nothing from here but the small BUILD_INFO file.
